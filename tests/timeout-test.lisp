@@ -188,6 +188,39 @@ listener and the connections are closed when FN returns."
          (ok (%wait (lambda () (not (bt2:thread-alive-p reader))) :timeout 2.0)
              "the reader has exited"))))))
 
+(defun %close-timing (conn)
+  "ws:close CONN, its read thread blocked in a read. → (values seconds
+join-timeouts reader-exited-p)."
+  (let ((join-timeouts 0)
+        (reader (%reader-thread conn))
+        (start (get-internal-real-time)))
+    (handler-bind ((read-thread-join-timeout
+                     (lambda (w) (incf join-timeouts) (muffle-warning w))))
+      (ws:close conn))
+    (values (/ (- (get-internal-real-time) start) internal-time-units-per-second)
+            join-timeouts
+            (%wait (lambda () (not (bt2:thread-alive-p reader))) :timeout 2.0))))
+
+(deftest close-wakes-a-reader-blocked-without-read-timeout
+  ;; io-socket 0.3.0 (io-protocol#12): the reader blocks in its read with no
+  ;; timeout and no polling slices; close wakes it with
+  ;; DEADLINE-STREAM-SHUTDOWN at once, on every OS (Windows: io-socket's
+  ;; loopback wake socket, since shutdown() does not wake select()).
+  (%call-with-raw-server
+   (lambda (s) (%upgrade-then s #'%drain))
+   (lambda (port)
+     (let ((*ws-backend* (make-websocket-driver-backend)))
+       (dotimes (i 5)
+         (let ((conn (ws:connect (format nil "ws://127.0.0.1:~D/" port))))
+           ;; Let the read thread reach its blocking read.
+           (sleep 0.3)
+           (multiple-value-bind (seconds join-timeouts exited) (%close-timing conn)
+             (ok (< seconds 0.25)
+                 (format nil "close ~D returned in ~,3F s" i seconds))
+             (ok (zerop join-timeouts) "no join timeout")
+             (ok exited "the reader has exited")
+             (ok (eq :closed (ready-state conn))))))))))
+
 (deftest per-call-timeouts-override-the-backend
   (%call-with-raw-server
    #'%drain

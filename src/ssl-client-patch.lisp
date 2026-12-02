@@ -17,7 +17,8 @@
 ;;; fork or large malloc aborts the process (SIGKILL, exit 137).
 ;;;
 ;;; Both client methods are redefined here. Close is cooperative: mark the
-;;; client :CLOSED, shutdown(2) the socket so the reader reads EOF and
+;;; client :CLOSED, shut the socket down (IO-SOCKET:DEADLINE-STREAM-SHUTDOWN,
+;;; which wakes a blocked read on every OS) so the reader reads EOF and
 ;;; returns, wait a bounded time for it, and let the reader close the stream
 ;;; as the last thing it does. Nothing terminates or interrupts the reader.
 
@@ -47,13 +48,15 @@ the thread closes the socket itself when its current handler returns.")
 ;;; while the reader may be reading it: while READER is :RUNNING only the
 ;;; reader closes the stream.
 (defstruct (%client-link (:constructor %make-client-link
-                                       (usocket &key raw tls-p read-timeout write-timeout))
+                                       (raw &key bare-tls-p read-timeout write-timeout))
                          (:conc-name %link-))
-  (usocket nil :read-only t)
   ;; The IO-SOCKET:DEADLINE-STREAM under the client's stream (the stream
-  ;; itself for ws://, under cl+ssl for wss://).
+  ;; itself for ws://, under the TLS stream for wss://).
   (raw nil :read-only t)
-  (tls-p nil :read-only t)
+  ;; wss:// over cl+ssl's own stream (no io-socket/tls: Lisps other than
+  ;; SBCL). On SBCL the TLS stream is an IO-SOCKET:TLS-STREAM, bounded by
+  ;; RAW's idle windows like ws://.
+  (bare-tls-p nil :read-only t)
   (read-timeout nil :read-only t)
   (write-timeout nil :read-only t)
   ;; A write timed out: the connection is reset on close, never flushed.
@@ -75,40 +78,43 @@ the thread closes the socket itself when its current handler returns.")
   (bt2:with-lock-held (*client-links-lock*)
     (values (gethash client *client-links*))))
 
-(defun %register-client-link (client usocket &rest keys
-                              &key raw tls-p read-timeout write-timeout)
-  (declare (ignore raw tls-p read-timeout write-timeout))
-  (let ((link (apply #'%make-client-link usocket keys)))
+(defun %register-client-link (client raw &rest keys
+                              &key bare-tls-p read-timeout write-timeout)
+  (declare (ignore bare-tls-p read-timeout write-timeout))
+  (let ((link (apply #'%make-client-link raw keys)))
     (bt2:with-lock-held (*client-links-lock*)
       (setf (gethash client *client-links*) link))))
 
 (defun %close-transport (link stream)
   "Close STREAM (the client's stream; NIL before the handshake made one) and
-LINK's deadline-stream under it. cl+ssl does not close a descriptor it did
-not open, so the deadline-stream is closed on its own: flushed within one
-second, or reset (io-socket :ABORT) when a write failed or the flush does."
+LINK's deadline-stream under it: flushed within one second, or reset
+(:ABORT) when a write failed or the flush does. An IO-SOCKET:TLS-STREAM
+closes the deadline-stream itself; cl+ssl's own stream does not close a
+descriptor it did not open, so there the deadline-stream is closed on its own."
   (let ((raw (%link-raw link)))
-    (unwind-protect
-         (when (and stream (not (eq stream raw)))
-           ;; The connection is being dropped: TLS shutdown errors are moot.
-           (handler-case (close stream :abort t)
-             ((or stream-error cl+ssl::cl+ssl-error) () nil)))
-      (cond
-        ((null raw))
-        ((%link-failed-p link)
-         (close raw :abort t))
-        (t
-         ;; A flush that fails or runs past a second resets instead.
-         (handler-case (io-socket:with-io-deadline (1) (close raw))
-           ((or stream-error #+sbcl sb-sys:deadline-timeout) ()
-             (close raw :abort t))))))))
+    (flet ((close-bounded (s)
+             (if (%link-failed-p link)
+                 (close s :abort t)
+                 ;; A flush that fails or runs past a second resets instead.
+                 (handler-case (io-socket:with-io-deadline (1) (close s))
+                   ((or stream-error cl+ssl::cl+ssl-error
+                        #+sbcl sb-sys:deadline-timeout) ()
+                     (close s :abort t))))))
+      (if (%wrapped-tls-p stream)
+          (close-bounded stream)
+          (unwind-protect
+               (when (and stream (not (eq stream raw)))
+                 ;; The connection is being dropped: TLS shutdown errors are moot.
+                 (handler-case (close stream :abort t)
+                   ((or stream-error cl+ssl::cl+ssl-error) () nil)))
+            (when raw
+              (close-bounded raw)))))))
 
-(defun %shutdown-usocket (usocket)
-  "shutdown(2) both ways so the reader's blocked read returns EOF."
-  (handler-case (usocket:socket-shutdown usocket :io)
-    ;; Already reset or shut down by the peer: the reader sees EOF anyway.
-    (usocket:socket-error () nil)
-    #+sbcl (sb-bsd-sockets:socket-error () nil)))
+(defun %wrapped-tls-p (stream)
+  "True when STREAM is an IO-SOCKET:TLS-STREAM (io-socket/tls, SBCL only)."
+  (declare (ignorable stream))
+  #+sbcl (typep stream 'io-socket:tls-stream)
+  #-sbcl nil)
 
 (defun %reader-enter (link client)
   "Called first on the read thread. False when CLIENT is already closed,
@@ -170,9 +176,11 @@ so the thread never touches a stream another thread may have closed."
               ;; it closes the stream on its way out.
               ((eq thread (bt2:current-thread))
                nil)
-              ;; 2. Wake the reader. Under LOCK, so the fd is still open.
+              ;; 2. Wake the reader: its blocked read returns end of file
+              ;; (io-socket wakes it on every OS, Windows included). Under
+              ;; LOCK, so the descriptor is still open.
               (t
-               (%shutdown-usocket (%link-usocket link))
+               (io-socket:deadline-stream-shutdown (%link-raw link))
                :await-reader))))
     (ecase action
       ((nil))
@@ -199,64 +207,33 @@ so the thread never touches a stream another thread may have closed."
 
 ;;; Frame I/O for the read thread and SEND, bounded by the link's timeouts.
 
-(defun %await-frame (link client)
-  "Over TCP, wait until LINK's deadline-stream has an octet (or EOF) to read.
-The wait is in half-second slices that look at CLIENT's state, so a close
-from another thread ends it even where shutdown(2) does not wake a waiting
-reader (Windows: Winsock select). True to read on; NIL once CLIENT is
-:CLOSED. Past the read timeout without an octet: IO-READ-TIMEOUT."
-  (let* ((raw (%link-raw link))
-         (seconds (%link-read-timeout link))
-         (end (and seconds
-                   (+ (get-internal-real-time)
-                      (round (* seconds internal-time-units-per-second))))))
-    (loop
-      (when (eq (wsd:ready-state client) :closed)
-        (return nil))
-      (let ((slice (if end
-                       (min 1/2 (max 0 (/ (- end (get-internal-real-time))
-                                          internal-time-units-per-second)))
-                       1/2)))
-        (when (io-socket:wait-readable raw :timeout slice)
-          (return t))
-        (when (and end (>= (get-internal-real-time) end))
-          (error 'io-socket:io-read-timeout :stream raw :seconds seconds))))))
-
-(defun %read-frame (link client stream)
+(defun %read-frame (link stream)
   "The next frame from STREAM, or NIL at end of file, a transport failure or
-once CLIENT is closed. Over TCP %AWAIT-FRAME waits for its first octet and
-the deadline-stream's idle read window bounds the rest; over TLS the whole
-frame runs under WITH-IO-DEADLINE of the read timeout. A timeout is returned
-as the second value (an IO-SOCKET:IO-TIMEOUT)."
+once the client is closed (CLOSE-CONNECTION shuts LINK's deadline-stream
+down, which wakes the blocked read with end of file). The deadline-stream's
+idle read window bounds it, over ws:// and over an IO-SOCKET:TLS-STREAM; over
+cl+ssl's own stream (not SBCL) the whole frame runs under WITH-IO-DEADLINE of
+the read timeout. A timeout is returned as the second value (an
+IO-SOCKET:IO-TIMEOUT)."
   (handler-case
-      (if (%link-tls-p link)
+      (if (%link-bare-tls-p link)
           (%call-with-optional-deadline
            (%link-read-timeout link)
            (lambda () (%read-frame-octets stream)))
-          (and (%await-frame link client)
-               (%read-frame-octets stream)))
+          (%read-frame-octets stream))
     ((or io-socket:io-timeout #+sbcl sb-sys:deadline-timeout) (e)
       (values nil (%as-io-timeout e 'io-socket:io-read-timeout
                                   (%link-read-timeout link))))
-    ;; A reset, our own shutdown(2) or a closed stream: end of the connection,
+    ;; A reset, our own shutdown or a closed stream: end of the connection,
     ;; as websocket-driver's own reader treats it.
     (error () nil)))
 
-(defun %use-blocking-tls (link)
-  "wss:// with neither a read nor a write timeout: put the descriptor back in
-blocking mode once the handshake is done, so cl+ssl reads and writes exactly
-as it did before io-socket (two threads share the SSL*; with a blocking
-descriptor the reader parks inside recv). SBCL only: elsewhere io-socket
-already uses the usocket's own (blocking) stream."
-  (declare (ignorable link))
-  #+sbcl
-  (setf (sb-bsd-sockets:non-blocking-mode (usocket:socket (%link-usocket link))) nil))
-
 (defun %write-frame (link stream frame)
-  "Write FRAME (octets) to STREAM and flush it. Over TCP the deadline-stream's
-idle write window bounds it; over TLS each 64 KiB and the flush run under
+  "Write FRAME (octets) to STREAM and flush it. Over ws:// and an
+IO-SOCKET:TLS-STREAM the deadline-stream's idle write window bounds it; over
+cl+ssl's own stream (not SBCL) each 64 KiB and the flush run under
 WITH-IO-DEADLINE of the write timeout."
-  (let ((seconds (and (%link-tls-p link) (%link-write-timeout link)))
+  (let ((seconds (and (%link-bare-tls-p link) (%link-write-timeout link)))
         (length (length frame)))
     (if seconds
         (progn
@@ -358,12 +335,12 @@ from the parser (a pong) timed out, which is reported as :ERROR."
                                           :connect-timeout connect-timeout
                                           :read-timeout read-timeout
                                           :write-timeout write-timeout))
-           ;; Keep the usocket: CLOSE-CONNECTION shuts it down (#11). For
-           ;; wss:// it is the TCP socket under the cl+ssl stream.
-           (usocket (io-socket:deadline-stream-socket raw))
+           ;; CLOSE-CONNECTION shuts RAW down to wake the read thread (#11).
            (link (ws-backend-websocket-driver::%register-client-link
-                  client usocket
-                  :raw raw :tls-p secure
+                  client raw
+                  ;; io-socket/tls is SBCL only: elsewhere wss:// reads and
+                  ;; writes cl+ssl's own stream.
+                  :bare-tls-p #+sbcl nil #-sbcl secure
                   :read-timeout read-timeout :write-timeout write-timeout))
            (stream nil)
            (started nil))
@@ -387,20 +364,23 @@ from the parser (a pong) timed out, which is reported as :ERROR."
                                                                                  (uiop:native-namestring ca-path)
                                                                                  :default))))
                               ;; Do not :auto-free-p — the SSL* and read thread outlive this form.
-                              ;; cl+ssl runs over the raw (non-blocking) descriptor; on a
-                              ;; Lisp where io-socket has none, over the usocket's stream.
-                              (cl+ssl:with-global-context (ctx)
-                                (cl+ssl:make-ssl-client-stream
-                                 (or (io-socket:deadline-stream-fd raw)
-                                     (usocket:socket-stream usocket))
-                                 :hostname (uri-host uri)
-                                 :verify (if verify :optional nil)))))
+                              ;; SBCL: cl+ssl's handshake runs over the raw (non-blocking)
+                              ;; descriptor, then IO-SOCKET:WRAP-TLS makes a stream the read
+                              ;; thread and senders may share, bounded by RAW's timeouts
+                              ;; (io-protocol#12). Elsewhere: cl+ssl over the usocket's stream.
+                              (let ((ssl (cl+ssl:with-global-context (ctx)
+                                           (cl+ssl:make-ssl-client-stream
+                                            #+sbcl (io-socket:deadline-stream-fd raw)
+                                            #-sbcl (usocket:socket-stream
+                                                    (io-socket:deadline-stream-socket raw))
+                                            :hostname (uri-host uri)
+                                            :verify (if verify :optional nil)))))
+                                #+sbcl (io-socket:wrap-tls ssl raw)
+                                #-sbcl ssl)))
                           raw))
                 (setf (socket client) stream)
                 (send-handshake-request client)
-                (funcall http-parser (read-until-crlf*2 stream))
-                (when (and secure (null read-timeout) (null write-timeout))
-                  (ws-backend-websocket-driver::%use-blocking-tls link))))
+                (funcall http-parser (read-until-crlf*2 stream))))
              (open-connection client)
              (let ((stream stream))
                (setf (read-thread client)
@@ -412,7 +392,7 @@ from the parser (a pong) timed out, which is reported as :ERROR."
                                ;; last frame may be cut short by shutdown(2).
                                (loop
                                  (multiple-value-bind (frame timeout)
-                                     (ws-backend-websocket-driver::%read-frame link client stream)
+                                     (ws-backend-websocket-driver::%read-frame link stream)
                                    (when (eq (ready-state client) :closed)
                                      (return))
                                    (when timeout
