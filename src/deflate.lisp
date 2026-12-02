@@ -146,9 +146,8 @@
             (error 'ws-connection-error
                    :message "clack.socket:WRITE-SEQUENCE-TO-SOCKET missing"))
           (funcall write socket frame))
-        (progn
-          (write-sequence frame socket)
-          (force-output socket)))))
+        ;; Client: the same bounded write as websocket-driver's SEND.
+        (%send-frame (connection-driver conn) frame))))
 
 (defun %send-deflated (conn data type)
   (let* ((compressed (deflate-message data))

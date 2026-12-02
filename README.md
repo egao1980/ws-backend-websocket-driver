@@ -19,6 +19,29 @@ Local echo demo: `ros -l scripts/demo.lisp`. Recipes: [cl-stack websocket cookbo
 
 `wss://` uses cl+ssl (driver); production TLS = `cl-stack-ssl` overlay.
 
+## Timeouts
+
+The client's TCP connection is an [io-socket](https://github.com/egao1980/io-protocol#io-socket-deadline-bounded-socket-streams) `deadline-stream` (a non-blocking socket whose every wait is bounded) on every OS, Windows included. The timeouts are options of the backend, and the backend's `connect` method also takes them per call (the `ws:connect` facade passes none, so the backend's values apply):
+
+```lisp
+(ws-backend-websocket-driver:make-websocket-driver-backend
+ :connect-timeout 10 :read-timeout 60 :write-timeout 10)
+
+(ws-protocol:connect backend client "wss://example.org/ws" :connect-timeout 5)
+```
+
+| Option | Default | |
+|--------|---------|--|
+| `:connect-timeout` | `30` | Seconds for the TCP connect, then again for the opening handshake (TLS and the HTTP Upgrade, as one `io-socket:with-io-deadline`). A server that accepts and stays silent, or never answers the Upgrade, fails here. |
+| `:read-timeout` | `nil` | Idle read window once open. Over `ws://` it is the stream's idle window: every octet received restarts it. Over `wss://` each frame read runs under `with-io-deadline` of this length. When it passes, the connection emits `:error` with a `ws-driver-timeout-error` and closes. `nil`: wait for frames forever. |
+| `:write-timeout` | `nil` | Idle write window once open (`ws://`: every octet sent restarts it; `wss://`: each 64 KiB of a frame and the flush run under `with-io-deadline`). A send to a peer that stops reading drops the connection and signals `ws-driver-timeout-error`. `nil`: a send waits as long as the peer takes. |
+
+Seconds may be any non-negative real or `nil`. With nothing passed, only the connect and the opening handshake gain a bound (30 s); everything else behaves as before.
+
+**Conditions.** A timeout is `ws-driver-timeout-error` (a `ws-protocol:ws-timeout-error`); a connect that fails (refused, reset, TLS or handshake error) is `ws-driver-connection-error` (a `ws-protocol:ws-connection-error`). `ws-driver-error-cause` returns the original condition: an `io-socket:io-timeout` subclass (`io-connect-timeout`, `io-read-timeout`, `io-write-timeout`, or `io-timeout` with operation `:wait` for a TLS wait), `io-socket:io-socket-error`, or the cl+ssl / handshake error. `connect` signals them; `ws:send` / `ws:ping` signal the write timeout; the read timeout arrives as the `:error` event, since frames are read on the driver's own thread.
+
+**Limits** (io-socket's): TLS waits are bounded on SBCL only (`with-io-deadline` binds `sb-sys:with-deadline`); on ECL and other Lisps without io-socket write support, writes are not bounded. Over `wss://` the read and write bounds are per frame (and per 64 KiB), not per octet. Over `wss://` with neither `:read-timeout` nor `:write-timeout`, the descriptor goes back to blocking mode after the handshake (SBCL), so cl+ssl runs exactly as before; with either set it stays non-blocking. That non-blocking wss mode can stall on Linux when the read thread and a sender share the TLS stream (a reader and a writer on one SSL*); until [io-protocol#12](https://github.com/egao1980/io-protocol/issues/12) is fixed, prefer `:read-timeout` / `:write-timeout` over `ws://`, or leave them unset over `wss://`. The server side (Clack/Hunchentoot, `http2/server`) owns its sockets and is unchanged.
+
 Stock websocket-driver `0.2.0` frees the per-connect `SSL_CTX` (`:auto-free-p t`)
 and double-closes the SSL stream on the read thread — SIGSEGV against Node/Python
 TLS ([fukamachi/websocket-driver#73](https://github.com/fukamachi/websocket-driver/issues/73)).

@@ -12,6 +12,13 @@
            #:*read-thread-join-timeout*
            #:read-thread-join-timeout
            #:read-thread-join-timeout-thread
-           #:read-thread-join-timeout-seconds))
+           #:read-thread-join-timeout-seconds
+           ;; timeouts (io-socket)
+           #:backend-connect-timeout
+           #:backend-read-timeout
+           #:backend-write-timeout
+           #:ws-driver-timeout-error
+           #:ws-driver-connection-error
+           #:ws-driver-error-cause))
 
 (in-package #:ws-backend-websocket-driver)

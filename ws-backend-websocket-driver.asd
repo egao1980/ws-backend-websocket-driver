@@ -1,10 +1,11 @@
 (defsystem "ws-backend-websocket-driver"
-  :version "0.4.4"
+  :version "0.5.0"
   :description "websocket-driver backend for ws-protocol (H1 Upgrade + H2 Extended CONNECT server + deflate)"
   :author "egao1980"
   :license "MIT"
   :depends-on ((:version "ws-protocol" "0.4.2")
                "websocket-driver-client" "event-emitter" "usocket"
+               (:version "io-socket" "0.2.0")
                "bordeaux-threads" "trivial-garbage"
                "compression-protocol" "compression-backend-chipz" "babel")
   :properties
@@ -17,6 +18,7 @@
   :serial t
   :pathname "src"
   :components ((:file "package")
+               (:file "bounded-io")
                (:file "websocket-driver")
                (:file "ssl-client-patch")
                (:file "deflate")
@@ -28,7 +30,7 @@
   :depends-on ("ws-backend-websocket-driver" "rove"
                "websocket-driver" "clack" "clack-handler-hunchentoot"
                "hunchentoot" "bordeaux-threads" "babel"
-               "usocket" "fast-websocket")
+               "usocket" "fast-websocket" "io-socket")
   :pathname "tests"
   :serial t
   :components ((:file "package")
@@ -36,6 +38,7 @@
                (:file "backend-test")
                (:file "transport-test")
                (:file "close-test")
+               (:file "timeout-test")
                (:file "wss-test")
                (:file "h2-server-test"))
   :perform (test-op (o c)
