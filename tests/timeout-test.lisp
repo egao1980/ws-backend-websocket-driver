@@ -121,7 +121,12 @@ listener and the connections are closed when FN returns."
             (payload (make-array (* 16 1024 1024) :element-type '(unsigned-byte 8)
                                                   :initial-element 97)))
        (multiple-value-bind (err seconds)
-           (%timed (lambda () (ws:send conn payload :type :binary)))
+           ;; Keep sending until the deaf peer's buffers are full: Windows
+           ;; loopback takes a whole 16 MB message without blocking.
+           (%timed (lambda ()
+                     (loop repeat 32
+                           while (eq :open (ready-state conn))
+                           do (ws:send conn payload :type :binary))))
          (ok (typep err 'ws-timeout-error)
              (format nil "deaf peer → WS-TIMEOUT-ERROR (~A)" err))
          (ok (and (%io-timeout-cause-p err)
@@ -129,7 +134,7 @@ listener and the connections are closed when FN returns."
              (format nil "an io-write-timeout is the cause (~S)"
                      (and (typep err 'ws-driver-timeout-error)
                           (type-of (ws-driver-error-cause err)))))
-         (ok (< seconds 15) (format nil "not forever (~,2Fs)" seconds))
+         (ok (< seconds 30) (format nil "not forever (~,2Fs)" seconds))
          (ok (eq :closed (ready-state conn)) "the connection is dropped"))
        (ws:close conn)))))
 
@@ -172,7 +177,16 @@ listener and the connections are closed when FN returns."
        (sleep 2)
        (ok (null errors) "no :ERROR")
        (ok (eq :open (ready-state conn)) "still open")
-       (ws:close conn)))))
+       ;; The peer never closes: our close must still stop the reader at once
+       ;; (on Windows shutdown(2) does not wake a Winsock select).
+       (let ((join-timeouts 0)
+             (reader (%reader-thread conn)))
+         (handler-bind ((read-thread-join-timeout
+                          (lambda (w) (incf join-timeouts) (muffle-warning w))))
+           (ws:close conn))
+         (ok (zerop join-timeouts) "close stops the reader without a join timeout")
+         (ok (%wait (lambda () (not (bt2:thread-alive-p reader))) :timeout 2.0)
+             "the reader has exited"))))))
 
 (deftest per-call-timeouts-override-the-backend
   (%call-with-raw-server

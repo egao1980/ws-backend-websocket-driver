@@ -199,21 +199,58 @@ so the thread never touches a stream another thread may have closed."
 
 ;;; Frame I/O for the read thread and SEND, bounded by the link's timeouts.
 
-(defun %read-frame (link stream)
-  "The next frame from STREAM, or NIL at end of file or a transport failure.
-Over TCP the deadline-stream's idle read window bounds it; over TLS the
-whole frame runs under WITH-IO-DEADLINE of the read timeout. A timeout is
-returned as the second value (an IO-SOCKET:IO-TIMEOUT)."
+(defun %await-frame (link client)
+  "Over TCP, wait until LINK's deadline-stream has an octet (or EOF) to read.
+The wait is in half-second slices that look at CLIENT's state, so a close
+from another thread ends it even where shutdown(2) does not wake a waiting
+reader (Windows: Winsock select). True to read on; NIL once CLIENT is
+:CLOSED. Past the read timeout without an octet: IO-READ-TIMEOUT."
+  (let* ((raw (%link-raw link))
+         (seconds (%link-read-timeout link))
+         (end (and seconds
+                   (+ (get-internal-real-time)
+                      (round (* seconds internal-time-units-per-second))))))
+    (loop
+      (when (eq (wsd:ready-state client) :closed)
+        (return nil))
+      (let ((slice (if end
+                       (min 1/2 (max 0 (/ (- end (get-internal-real-time))
+                                          internal-time-units-per-second)))
+                       1/2)))
+        (when (io-socket:wait-readable raw :timeout slice)
+          (return t))
+        (when (and end (>= (get-internal-real-time) end))
+          (error 'io-socket:io-read-timeout :stream raw :seconds seconds))))))
+
+(defun %read-frame (link client stream)
+  "The next frame from STREAM, or NIL at end of file, a transport failure or
+once CLIENT is closed. Over TCP %AWAIT-FRAME waits for its first octet and
+the deadline-stream's idle read window bounds the rest; over TLS the whole
+frame runs under WITH-IO-DEADLINE of the read timeout. A timeout is returned
+as the second value (an IO-SOCKET:IO-TIMEOUT)."
   (handler-case
-      (%call-with-optional-deadline
-       (and (%link-tls-p link) (%link-read-timeout link))
-       (lambda () (%read-frame-octets stream)))
+      (if (%link-tls-p link)
+          (%call-with-optional-deadline
+           (%link-read-timeout link)
+           (lambda () (%read-frame-octets stream)))
+          (and (%await-frame link client)
+               (%read-frame-octets stream)))
     ((or io-socket:io-timeout #+sbcl sb-sys:deadline-timeout) (e)
       (values nil (%as-io-timeout e 'io-socket:io-read-timeout
                                   (%link-read-timeout link))))
     ;; A reset, our own shutdown(2) or a closed stream: end of the connection,
     ;; as websocket-driver's own reader treats it.
     (error () nil)))
+
+(defun %use-blocking-tls (link)
+  "wss:// with neither a read nor a write timeout: put the descriptor back in
+blocking mode once the handshake is done, so cl+ssl reads and writes exactly
+as it did before io-socket (two threads share the SSL*; with a blocking
+descriptor the reader parks inside recv). SBCL only: elsewhere io-socket
+already uses the usocket's own (blocking) stream."
+  (declare (ignorable link))
+  #+sbcl
+  (setf (sb-bsd-sockets:non-blocking-mode (usocket:socket (%link-usocket link))) nil))
 
 (defun %write-frame (link stream frame)
   "Write FRAME (octets) to STREAM and flush it. Over TCP the deadline-stream's
@@ -361,7 +398,9 @@ from the parser (a pong) timed out, which is reported as :ERROR."
                           raw))
                 (setf (socket client) stream)
                 (send-handshake-request client)
-                (funcall http-parser (read-until-crlf*2 stream))))
+                (funcall http-parser (read-until-crlf*2 stream))
+                (when (and secure (null read-timeout) (null write-timeout))
+                  (ws-backend-websocket-driver::%use-blocking-tls link))))
              (open-connection client)
              (let ((stream stream))
                (setf (read-thread client)
@@ -373,7 +412,7 @@ from the parser (a pong) timed out, which is reported as :ERROR."
                                ;; last frame may be cut short by shutdown(2).
                                (loop
                                  (multiple-value-bind (frame timeout)
-                                     (ws-backend-websocket-driver::%read-frame link stream)
+                                     (ws-backend-websocket-driver::%read-frame link client stream)
                                    (when (eq (ready-state client) :closed)
                                      (return))
                                    (when timeout
