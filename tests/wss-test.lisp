@@ -37,6 +37,42 @@
                  :shell t))))
     (zerop code)))
 
+(defun %wss-echo-burst (n)
+  "Send N messages over one wss:// connection of the current *WS-BACKEND*
+   while the read thread receives their echoes (reader and writer on one TLS
+   stream at once). True iff all N come back in order, with no :error."
+  (let* ((lock (bt2:make-lock))
+         (got '())
+         (errors '())
+         (conn (ws:connect (echo-url :path "/echo" :host "127.0.0.1") :verify nil))
+         (want (loop for i below n collect (format nil "burst-~D-~A" i
+                                                   (make-string (* 97 (mod i 50))
+                                                                :initial-element #\b)))))
+    (ws:on conn :message (lambda (msg) (bt2:with-lock-held (lock) (push msg got))))
+    (ws:on conn :error (lambda (e) (bt2:with-lock-held (lock) (push e errors))))
+    (dolist (m want) (ws:send conn m))
+    (let ((all (%wait (lambda () (bt2:with-lock-held (lock) (= n (length got))))
+                      :timeout 20.0)))
+      (ws:close conn)
+      (and (ok all (format nil "WSS burst: ~D of ~D echoes" (length got) n))
+           (ok (equal want (reverse got)) "WSS burst: echoes in order")
+           (ok (null errors) (format nil "WSS burst: no :error (~S)" errors))))))
+
+(defun %wss-close-wakes-reader ()
+  "wss:// without a read timeout: the read thread blocks in its TLS read and
+   ws:close wakes it at once (io-socket:deadline-stream-shutdown)."
+  (let ((*ws-backend* (make-websocket-driver-backend))
+        (pass t))
+    (dotimes (i 5 pass)
+      (let ((conn (ws:connect (echo-url :path "/echo" :host "127.0.0.1") :verify nil)))
+        (sleep 0.3)
+        (multiple-value-bind (seconds join-timeouts exited) (%close-timing conn)
+          (setf pass (and pass
+                          (ok (< seconds 0.25)
+                              (format nil "WSS close ~D returned in ~,3F s" i seconds))
+                          (ok (zerop join-timeouts) "WSS close: no join timeout")
+                          (ok exited "WSS close: the reader has exited"))))))))
+
 (defun %wss-assertions ()
   "Run WSS echo checks. Leaves SSL server/clients open (no teardown).
    Returns T iff every assertion passed."
@@ -67,7 +103,20 @@
       (let ((counts (%busy-close-loop 100 (echo-url :path "/flood" :host "127.0.0.1")
                                       :verify nil)))
         (setf pass (and pass (ok (%all-zero-p counts)
-                                 (format nil "WSS busy close: failure counts ~S" counts))))))
+                                 (format nil "WSS busy close: failure counts ~S" counts))))
+        ;; io-protocol#12: with BOTH timeouts set the socket stays non-blocking and
+        ;; the read thread and senders share one TLS stream (io-socket/tls on
+        ;; SBCL). This stalled before io-socket 0.3.0.
+        (let* ((*ws-backend* (make-websocket-driver-backend :read-timeout 10
+                                                            :write-timeout 10))
+               (counts (%busy-close-loop 100 (echo-url :path "/flood" :host "127.0.0.1")
+                                         :verify nil)))
+          (setf pass (and pass (ok (%all-zero-p counts)
+                                   (format nil "WSS busy close with read/write timeouts: ~
+                                          failure counts ~S" counts))))
+          (setf pass (and pass (%wss-echo-burst 200))))
+        ;; No read timeout: close wakes the TLS reader blocked in its read.
+        (setf pass (and pass (%wss-close-wakes-reader)))))
     (format t "~&WSS-SMOKE assertions ~A~%" (if pass "ok" "FAILED"))
     pass))
 

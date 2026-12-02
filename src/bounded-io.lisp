@@ -5,9 +5,11 @@
 ;;; The client's TCP connection is an IO-SOCKET:DEADLINE-STREAM on every OS.
 ;;; :CONNECT-TIMEOUT bounds the TCP connect and, as one WITH-IO-DEADLINE, the
 ;;; opening handshake (TLS and the HTTP Upgrade). :READ-TIMEOUT and
-;;; :WRITE-TIMEOUT are the stream's idle windows after that; over wss:// cl+ssl
-;;; runs on the raw descriptor, so each frame read (and each 64 KiB of a frame
-;;; written) runs under WITH-IO-DEADLINE of the same length instead.
+;;; :WRITE-TIMEOUT are the stream's idle windows after that, over ws:// and,
+;;; on SBCL, over wss:// too (cl+ssl wrapped in an IO-SOCKET:TLS-STREAM,
+;;; io-socket/tls). On other Lisps wss:// uses cl+ssl's own stream, so each
+;;; frame read (and each 64 KiB of a frame written) runs under
+;;; WITH-IO-DEADLINE of the same length instead.
 
 (defvar *connect-timeout* 30
   "Seconds for the TCP connect and for the opening handshake, or NIL. The
