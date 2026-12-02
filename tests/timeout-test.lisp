@@ -77,7 +77,7 @@ listener and the connections are closed when FN returns."
 
 (defun %io-timeout-cause-p (e)
   (and (typep e 'ws-driver-timeout-error)
-       (typep (ws-driver-error-cause e) 'io-socket:io-timeout)))
+       (typep (ws-error-cause e) 'io-socket:io-timeout)))
 
 (deftest connect-to-a-silent-server-is-a-timeout
   ;; The server accepts and never answers the HTTP Upgrade: the opening
@@ -93,7 +93,7 @@ listener and the connections are closed when FN returns."
          (ok (%io-timeout-cause-p err)
              (format nil "the io-socket timeout is the cause (~S)"
                      (and (typep err 'ws-driver-timeout-error)
-                          (type-of (ws-driver-error-cause err)))))
+                          (type-of (ws-error-cause err)))))
          (ok (< 0.9 seconds 10)
              (format nil "after the 1 s connect timeout (~,2Fs)" seconds)))))))
 
@@ -105,7 +105,7 @@ listener and the connections are closed when FN returns."
       (ok (typep err 'ws-connection-error)
           (format nil "refused → WS-CONNECTION-ERROR (~A)" err))
       (ok (and (typep err 'ws-driver-connection-error)
-               (ws-driver-error-cause err))
+               (ws-error-cause err))
           "with the socket condition as cause"))))
 
 (deftest write-to-a-peer-that-stops-reading-is-a-write-timeout
@@ -130,10 +130,10 @@ listener and the connections are closed when FN returns."
          (ok (typep err 'ws-timeout-error)
              (format nil "deaf peer → WS-TIMEOUT-ERROR (~A)" err))
          (ok (and (%io-timeout-cause-p err)
-                  (typep (ws-driver-error-cause err) 'io-socket:io-write-timeout))
+                  (typep (ws-error-cause err) 'io-socket:io-write-timeout))
              (format nil "an io-write-timeout is the cause (~S)"
                      (and (typep err 'ws-driver-timeout-error)
-                          (type-of (ws-driver-error-cause err)))))
+                          (type-of (ws-error-cause err)))))
          (ok (< seconds 30) (format nil "not forever (~,2Fs)" seconds))
          (ok (eq :closed (ready-state conn)) "the connection is dropped"))
        (ws:close conn)))))
@@ -159,7 +159,7 @@ listener and the connections are closed when FN returns."
            "an :ERROR event within 10 s")
        (let ((e (bt2:with-lock-held (lock) (first errors))))
          (ok (and (%io-timeout-cause-p e)
-                  (typep (ws-driver-error-cause e) 'io-socket:io-read-timeout))
+                  (typep (ws-error-cause e) 'io-socket:io-read-timeout))
              (format nil "a WS-TIMEOUT-ERROR caused by io-read-timeout (~A)" e)))
        (ok (%wait (lambda () (and closed (eq :closed (ready-state conn)))) :timeout 5.0)
            "and the connection closes")
@@ -252,7 +252,7 @@ join-timeouts reader-exited-p)."
          (ok (%io-timeout-cause-p err)
              (format nil "the io-socket timeout is the cause (~S)"
                      (and (typep err 'ws-driver-timeout-error)
-                          (type-of (ws-driver-error-cause err)))))
+                          (type-of (ws-error-cause err)))))
          (ok (< 0.9 seconds 10)
              (format nil "after the 1 s connect timeout (~,2Fs)" seconds)))))))
 
@@ -262,3 +262,11 @@ join-timeouts reader-exited-p)."
     (ok (eql 30 (backend-connect-timeout b)))
     (ok (null (backend-read-timeout b)))
     (ok (null (backend-write-timeout b)))))
+
+(deftest ws-driver-error-cause-alias
+  ;; Deprecated alias (0.7.0, removed in 0.8.0) reads the ws-error slot.
+  (let* ((original (make-condition 'io-socket:io-timeout :seconds 1))
+         (c (ws-backend-websocket-driver::%ws-error-for original "connect")))
+    (ok (typep c 'ws-driver-timeout-error))
+    (ok (eq original (ws-error-cause c)))
+    (ok (eq original (ws-driver-error-cause c)))))

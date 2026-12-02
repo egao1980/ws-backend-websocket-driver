@@ -21,16 +21,20 @@ backend binds it around START-CONNECTION from its :CONNECT-TIMEOUT.")
 (defvar *write-timeout* nil
   "Idle write window in seconds after the handshake, or NIL (none).")
 
-(define-condition ws-driver-timeout-error (ws-timeout-error)
-  ((cause :initarg :cause :initform nil :reader ws-driver-error-cause
-          :documentation "The io-socket condition (an IO-SOCKET:IO-TIMEOUT)."))
-  (:documentation "A connect, opening handshake, read or write ran past its timeout."))
+(define-condition ws-driver-timeout-error (ws-timeout-error) ()
+  (:documentation "A connect, opening handshake, read or write ran past its
+timeout. WS-ERROR-CAUSE (ws-protocol 0.5.0) is the io-socket condition (an
+IO-SOCKET:IO-TIMEOUT)."))
 
-(define-condition ws-driver-connection-error (ws-connection-error)
-  ((cause :initarg :cause :initform nil :reader ws-driver-error-cause
-          :documentation "The underlying condition: io-socket, usocket, cl+ssl
-or the handshake check that failed."))
-  (:documentation "The connection could not be made or was lost."))
+(define-condition ws-driver-connection-error (ws-connection-error) ()
+  (:documentation "The connection could not be made or was lost.
+WS-ERROR-CAUSE (ws-protocol 0.5.0) is the underlying condition: io-socket,
+usocket, cl+ssl or the handshake check that failed."))
+
+(defun ws-driver-error-cause (condition)
+  "Deprecated since 0.7.0, removed in 0.8.0: use WS-PROTOCOL:WS-ERROR-CAUSE.
+The cause of CONDITION, a WS-ERROR."
+  (ws-error-cause condition))
 
 (defun %timeout-condition-p (condition)
   "True for an io-socket timeout, and on SBCL for a bare SB-SYS:DEADLINE-TIMEOUT
