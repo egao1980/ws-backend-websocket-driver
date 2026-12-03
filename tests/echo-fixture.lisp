@@ -89,20 +89,16 @@
                    (error "echo server failed to bind: ~A" e)))))))
 
 (defun stop-echo-server ()
+  "Stop the echo server, SSL or not. CLACK:STOP interrupts the clack-handler
+thread, whose unwind runs HUNCHENTOOT:STOP: that wakes the listener blocked in
+accept and joins it. Leaving the SSL listener running (#19) made the image exit
+abort it, and the clack thread's JOIN-THREAD on it failed."
   (when *echo-handler*
-    (let ((handler *echo-handler*)
-          (ssl *echo-ssl*))
+    (let ((handler *echo-handler*))
       (setf *echo-handler* nil
             *echo-port* nil
             *echo-ssl* nil)
-      (cond
-        ;; With :use-thread t Clack stores a BT thread; destroy-thread during
-        ;; SSL accept/handshake SIGSEGVs (cl+ssl). Leave the thread; CI WSS
-        ;; job exits with :abort t after the suite.
-        (ssl nil)
-        (t
-         (ignore-errors (clack:stop handler))
-         (sleep 0.1))))))
+      (clack:stop handler))))
 
 (defun echo-url (&key (path "/echo") (host "127.0.0.1"))
   (format nil "~A://~A:~A~A"

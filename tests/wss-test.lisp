@@ -1,8 +1,7 @@
 (in-package #:ws-backend-websocket-driver/tests)
 
-;;; WSS smoke (#35). Gated by WS_PROTOCOL_WSS=1.
-;;; Child / CI path leaves the SSL acceptor open — cl+ssl + Clack SSL teardown
-;;; SIGSEGVs on stop/close. Process exits via sb-ext:exit :abort t after rove.
+;;; WSS smoke (#35). Gated by WS_PROTOCOL_WSS=1. The SSL echo server is
+;;; stopped like the cleartext one (#19).
 
 (defun %wss-enabled-p ()
   (let ((v (uiop:getenv "WS_PROTOCOL_WSS")))
@@ -74,51 +73,51 @@
                           (ok exited "WSS close: the reader has exited"))))))))
 
 (defun %wss-assertions ()
-  "Run WSS echo checks. Leaves SSL server/clients open (no teardown).
+  "Run WSS echo checks against an SSL echo server, then stop it.
    Returns T iff every assertion passed."
   (let ((ca (test-cert-path "server.crt"))
         (*ws-backend* (make-websocket-driver-backend))
         (pass t))
     (setf pass (and pass (ok (probe-file ca))))
-    (start-echo-server :ssl t)
-    ;; Bind is 127.0.0.1; use that host (not localhost → ::1) so SAN IP matches.
-    (let ((got nil)
-          (url (echo-url :path "/echo" :host "127.0.0.1")))
-      (let ((conn (ws:connect url
-                              :verify t
-                              :ca-path (namestring (truename ca)))))
-        (ws:on conn :message (lambda (msg) (setf got msg)))
-        (ws:send conn "wss-ping")
-        (setf pass (and pass (ok (%wait (lambda () (equal got "wss-ping"))
-                                       :timeout 5.0))))
-        (setf pass (and pass (ok (equal "wss-ping" got))))
-        (ws:close conn))
-      (setf got nil)
-      (let ((conn (ws:connect url :verify nil)))
-        (ws:on conn :message (lambda (msg) (setf got msg)))
-        (ws:send conn "insecure-ok")
-        (setf pass (and pass (ok (%wait (lambda () (equal got "insecure-ok"))
-                                       :timeout 5.0))))
-        (setf pass (and pass (ok (equal "insecure-ok" got))))
-        (ws:close conn))
-      ;; #11 over TLS: close mid-stream (shutdown(2) under cl+ssl), then fork.
-      (let ((counts (%busy-close-loop 100 (echo-url :path "/flood" :host "127.0.0.1")
-                                      :verify nil)))
-        (setf pass (and pass (ok (%all-zero-p counts)
-                                 (format nil "WSS busy close: failure counts ~S" counts))))
-        ;; io-protocol#12: with BOTH timeouts set the socket stays non-blocking and
-        ;; the read thread and senders share one TLS stream (io-socket/tls on
-        ;; SBCL). This stalled before io-socket 0.3.0.
-        (let* ((*ws-backend* (make-websocket-driver-backend :read-timeout 10
-                                                            :write-timeout 10))
-               (counts (%busy-close-loop 100 (echo-url :path "/flood" :host "127.0.0.1")
-                                         :verify nil)))
+    (with-echo-server (:ssl t)
+      ;; Bind is 127.0.0.1; use that host (not localhost → ::1) so SAN IP matches.
+      (let ((got nil)
+            (url (echo-url :path "/echo" :host "127.0.0.1")))
+        (let ((conn (ws:connect url
+                                :verify t
+                                :ca-path (namestring (truename ca)))))
+          (ws:on conn :message (lambda (msg) (setf got msg)))
+          (ws:send conn "wss-ping")
+          (setf pass (and pass (ok (%wait (lambda () (equal got "wss-ping"))
+                                          :timeout 5.0))))
+          (setf pass (and pass (ok (equal "wss-ping" got))))
+          (ws:close conn))
+        (setf got nil)
+        (let ((conn (ws:connect url :verify nil)))
+          (ws:on conn :message (lambda (msg) (setf got msg)))
+          (ws:send conn "insecure-ok")
+          (setf pass (and pass (ok (%wait (lambda () (equal got "insecure-ok"))
+                                          :timeout 5.0))))
+          (setf pass (and pass (ok (equal "insecure-ok" got))))
+          (ws:close conn))
+        ;; #11 over TLS: close mid-stream (shutdown(2) under cl+ssl), then fork.
+        (let ((counts (%busy-close-loop 100 (echo-url :path "/flood" :host "127.0.0.1")
+                                        :verify nil)))
           (setf pass (and pass (ok (%all-zero-p counts)
-                                   (format nil "WSS busy close with read/write timeouts: ~
+                                   (format nil "WSS busy close: failure counts ~S" counts))))
+          ;; io-protocol#12: with BOTH timeouts set the socket stays non-blocking and
+          ;; the read thread and senders share one TLS stream (io-socket/tls on
+          ;; SBCL). This stalled before io-socket 0.3.0.
+          (let* ((*ws-backend* (make-websocket-driver-backend :read-timeout 10
+                                                              :write-timeout 10))
+                 (counts (%busy-close-loop 100 (echo-url :path "/flood" :host "127.0.0.1")
+                                           :verify nil)))
+            (setf pass (and pass (ok (%all-zero-p counts)
+                                     (format nil "WSS busy close with read/write timeouts: ~
                                           failure counts ~S" counts))))
-          (setf pass (and pass (%wss-echo-burst 200))))
-        ;; No read timeout: close wakes the TLS reader blocked in its read.
-        (setf pass (and pass (%wss-close-wakes-reader)))))
+            (setf pass (and pass (%wss-echo-burst 200))))
+          ;; No read timeout: close wakes the TLS reader blocked in its read.
+          (setf pass (and pass (%wss-close-wakes-reader))))))
     (format t "~&WSS-SMOKE assertions ~A~%" (if pass "ok" "FAILED"))
     pass))
 
