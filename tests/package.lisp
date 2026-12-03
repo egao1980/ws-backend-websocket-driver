@@ -10,8 +10,12 @@ test stops the servers and threads it starts before it returns. A thread that
 outlives the suite is unwound by the exit of the image mid-work, which printed
 \"compilation unit aborted; caught 1 fatal ERROR condition\" (#17). No grace
 period: the leaked H2 connection thread of #17 ended within half a second, so
-a wait would hide it."
-  (remove-if (lambda (thread)
-               (or (member thread before)
-                   (not (bt2:thread-alive-p thread))))
-             (bt2:all-threads)))
+a wait would hide it.
+
+The WSS child run (WS_PROTOCOL_WSS_CHILD) keeps its SSL echo server open on
+purpose (see wss-test.lisp), so it is not checked."
+  (unless (%wss-child-p)
+    (remove-if (lambda (thread)
+                 (or (member thread before)
+                     (not (bt2:thread-alive-p thread))))
+               (bt2:all-threads))))
