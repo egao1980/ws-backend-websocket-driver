@@ -6,35 +6,41 @@
 (defun %call-with-raw-server (serve fn)
   "Listen on an ephemeral 127.0.0.1 port; call SERVE with the octet stream of
 each accepted connection on its own thread, and FN with the port. The
-listener and the connections are closed when FN returns."
+listener and the connections are closed, and their threads joined, when FN
+returns."
   (let* ((listener (usocket:socket-listen "127.0.0.1" 0 :reuse-address t
                                                         :element-type '(unsigned-byte 8)))
          (port (usocket:get-local-port listener))
          (stop nil)
          (lock (bt2:make-lock))
          (sockets '())
+         (peers '())
          (thread
            (bt2:make-thread
             (lambda ()
               (loop until stop
                     ;; wait-for-input can return early (a GC signal): ask again.
                     do (when (ignore-errors
-                              (usocket:wait-for-input listener :timeout 0.2 :ready-only t))
+                               (usocket:wait-for-input listener :timeout 0.2 :ready-only t))
                          (let ((sock (ignore-errors (usocket:socket-accept listener))))
                            (when sock
-                             (bt2:with-lock-held (lock) (push sock sockets))
-                             (bt2:make-thread
-                              (lambda ()
-                                (handler-case (funcall serve (usocket:socket-stream sock))
-                                  (error () nil)))
-                              :name "ws timeout test peer"))))))
+                             (bt2:with-lock-held (lock)
+                               (push sock sockets)
+                               (push (bt2:make-thread
+                                      (lambda ()
+                                        (handler-case (funcall serve (usocket:socket-stream sock))
+                                          (error () nil)))
+                                      :name "ws timeout test peer")
+                                     peers)))))))
             :name "ws timeout test listener")))
     (unwind-protect (funcall fn port)
       (setf stop t)
       (ignore-errors (bt2:join-thread thread))
       (dolist (sock (bt2:with-lock-held (lock) sockets))
         (ignore-errors (usocket:socket-close sock)))
-      (ignore-errors (usocket:socket-close listener)))))
+      (ignore-errors (usocket:socket-close listener))
+      (dolist (peer (bt2:with-lock-held (lock) peers))
+        (bt2:join-thread peer)))))
 
 (defun %drain (s)
   "Read and discard until EOF: a peer that listens but never answers."
@@ -113,7 +119,10 @@ listener and the connections are closed when FN returns."
   ;; cannot fit in the socket buffers, so the send stalls and ends after
   ;; :WRITE-TIMEOUT without progress.
   (%call-with-raw-server
-   (lambda (s) (%upgrade-then s (lambda (s) (declare (ignore s)) (sleep 30))))
+   (lambda (s)
+     (%upgrade-then s (lambda (s)
+                        ;; Deaf until the stream is closed at teardown (or 30 s).
+                        (loop repeat 600 while (open-stream-p s) do (sleep 0.05)))))
    (lambda (port)
      (let* ((*ws-backend* (make-websocket-driver-backend :connect-timeout 5
                                                          :write-timeout 1))

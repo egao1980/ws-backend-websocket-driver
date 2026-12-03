@@ -1,5 +1,5 @@
 (defsystem "ws-backend-websocket-driver"
-  :version "0.7.0"
+  :version "0.7.1"
   :description "websocket-driver backend for ws-protocol (H1 Upgrade + H2 Extended CONNECT server + deflate)"
   :author "egao1980"
   :license "MIT"
@@ -44,5 +44,14 @@
                (:file "wss-test")
                (:file "h2-server-test"))
   :perform (test-op (o c)
-             (unless (symbol-call :rove :run c)
-               (error "tests failed for ~A" (component-name c)))))
+                    (let* ((before (symbol-call :bt2 :all-threads))
+                           (passed (symbol-call :rove :run c))
+                           (left (symbol-call :ws-backend-websocket-driver/tests
+                                              :threads-left-running before)))
+                      (unless passed
+                        (error "tests failed for ~A" (component-name c)))
+                      (when left
+                        (error "threads still running after the tests of ~A: ~{~A~^, ~}"
+                               (component-name c)
+                               (mapcar (lambda (thread) (symbol-call :bt2 :thread-name thread))
+                                       left))))))

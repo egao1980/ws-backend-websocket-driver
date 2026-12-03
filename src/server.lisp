@@ -4,9 +4,9 @@
 ;;; Soft-loaded: the client system does not intern MAKE-SERVER.
 
 (defun %ensure-ws-server-deps ()
-  (asdf:load-system "websocket-driver-server")
-  (asdf:load-system "clack")
-  (asdf:load-system "clack-handler-hunchentoot")
+  (%ensure-system "websocket-driver-server")
+  (%ensure-system "clack")
+  (%ensure-system "clack-handler-hunchentoot")
   t)
 
 (defun %sym (package name)

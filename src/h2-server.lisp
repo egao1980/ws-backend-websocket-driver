@@ -14,14 +14,22 @@
 (defgeneric h2-ws-stream-conn (stream))
 (defgeneric (setf h2-ws-stream-conn) (value stream))
 
+(defun %ensure-system (name)
+  "Load the optional system NAME unless it is loaded already. A call from
+inside an ASDF operation (a test-op) is a recursive OPERATE, which ASDF warns
+about even when the system is loaded: a loaded system skips it."
+  (or (asdf:component-loaded-p name)
+      (asdf:load-system name))
+  t)
+
 (defun h2-ws-server-available-p ()
-  (and (ignore-errors (asdf:load-system "http2/server/threaded") t)
-       (ignore-errors (asdf:load-system "fast-websocket") t)))
+  (and (ignore-errors (%ensure-system "http2/server/threaded") t)
+       (ignore-errors (%ensure-system "fast-websocket") t)))
 
 (defun %ensure-fast-websocket ()
   (or *fast-websocket-loaded*
       (setf *fast-websocket-loaded*
-            (and (ignore-errors (asdf:load-system "fast-websocket") t) t))))
+            (and (ignore-errors (%ensure-system "fast-websocket") t) t))))
 
 (defun %fw (name)
   (or (find-symbol name :fast-websocket)
@@ -112,7 +120,7 @@
       conn)))
 
 (defun %ensure-h2-ws-classes ()
-  (asdf:load-system "http2/server/threaded")
+  (%ensure-system "http2/server/threaded")
   (%ensure-fast-websocket)
   (when *h2-ws-ready*
     (return-from %ensure-h2-ws-classes t))
