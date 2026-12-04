@@ -7,6 +7,7 @@ Server: `ws:make-server` / `ws:accept` via Clack/Hunchentoot (H1) or zellerin `h
 **Your own Clack app (0.8.0, ws-protocol 0.6.0).** `ws:upgrade` mounts a websocket next to your HTTP routes on one Clack/Hunchentoot app; this backend's `accept-response` returns the H1 responder that starts the driver and sets the ready state `:open`:
 
 ```lisp
+(setf ws:*ws-backend* (ws-backend-websocket-driver:make-websocket-driver-backend))
 (defun app (env)
   (if (string= (getf env :path-info) "/ws")
       (ws:upgrade env :on-connect (lambda (conn)
