@@ -31,11 +31,6 @@ IO-SOCKET:IO-TIMEOUT)."))
 WS-ERROR-CAUSE (ws-protocol 0.5.0) is the underlying condition: io-socket,
 usocket, cl+ssl or the handshake check that failed."))
 
-(defun ws-driver-error-cause (condition)
-  "Deprecated since 0.7.0, removed in 0.8.0: use WS-PROTOCOL:WS-ERROR-CAUSE.
-The cause of CONDITION, a WS-ERROR."
-  (ws-error-cause condition))
-
 (defun %timeout-condition-p (condition)
   "True for an io-socket timeout, and on SBCL for a bare SB-SYS:DEADLINE-TIMEOUT
 that WITH-IO-DEADLINE did not translate (egao1980/io-protocol#10)."

@@ -39,19 +39,22 @@
       (%install-deflate-parser conn))
     conn))
 
+(defmethod accept-response ((connection websocket-driver-connection))
+  "Clack response (H1: the responder lambda) that writes the Upgrade
+handshake, starts the driver's read loop and sets the ready state :OPEN."
+  (lambda (responder)
+    (declare (ignore responder))
+    (%call :websocket-driver "START-CONNECTION" (connection-driver connection))
+    (setf (ws-protocol:%connection-ready-state connection) :open)))
+
 (defun %upgrade-app (backend path on-connect &key compression)
   (lambda (env)
     (let ((req (or (getf env :path-info) (getf env :request-uri) "")))
       (if (or (null path)
               (string= req path)
               (and (stringp req) (search path req)))
-          (let ((conn (accept backend env :compression compression)))
-            (when on-connect
-              (funcall on-connect conn))
-            (lambda (responder)
-              (declare (ignore responder))
-              (%call :websocket-driver "START-CONNECTION" (connection-driver conn))
-              (setf (ws-protocol:%connection-ready-state conn) :open)))
+          (ws:upgrade env :backend backend :compression compression
+                          :on-connect on-connect)
           '(404 (:content-type "text/plain") ("nope"))))))
 
 (defmethod make-ws-server ((backend websocket-driver-backend)

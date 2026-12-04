@@ -4,6 +4,21 @@
 
 Server: `ws:make-server` / `ws:accept` via Clack/Hunchentoot (H1) or zellerin `http2/server` (H2, advertises `SETTINGS_ENABLE_CONNECT_PROTOCOL`). H2 client remains [`http-backend-async`](https://github.com/egao1980/http-backend-async). Windows H1 is [`http-backend-winhttp`](https://github.com/egao1980/http-backend-winhttp). `http2/server/threaded` may not load on Windows.
 
+**Your own Clack app (0.8.0, ws-protocol 0.6.0).** `ws:upgrade` mounts a websocket next to your HTTP routes on one Clack/Hunchentoot app; this backend's `accept-response` returns the H1 responder that starts the driver and sets the ready state `:open`:
+
+```lisp
+(setf ws:*ws-backend* (ws-backend-websocket-driver:make-websocket-driver-backend))
+(defun app (env)
+  (if (string= (getf env :path-info) "/ws")
+      (ws:upgrade env :on-connect (lambda (conn)
+                                    (ws:on conn :message
+                                           (lambda (msg) (ws:send conn msg)))))
+      '(200 (:content-type "text/plain") ("hello"))))
+(clack:clackup #'app :server :hunchentoot :port 5000)
+```
+
+H2 Extended CONNECT is served by `make-ws-server :transport :http/2` only; `accept-response` covers H1 Upgrade.
+
 Peer canary: `parity/python/echo_client.py` (`websockets`, H1).
 
 ```lisp
@@ -38,7 +53,7 @@ The client's TCP connection is an [io-socket](https://github.com/egao1980/io-pro
 
 Seconds may be any non-negative real or `nil`. With nothing passed, only the connect and the opening handshake gain a bound (30 s); everything else behaves as before.
 
-**Conditions.** A timeout is `ws-driver-timeout-error` (a `ws-protocol:ws-timeout-error`); a connect that fails (refused, reset, TLS or handshake error) is `ws-driver-connection-error` (a `ws-protocol:ws-connection-error`). `ws-protocol:ws-error-cause` (ws-protocol 0.5.0) returns the original condition (`ws-driver-error-cause` is a deprecated alias since 0.7.0, removed in 0.8.0): an `io-socket:io-timeout` subclass (`io-connect-timeout`, `io-read-timeout`, `io-write-timeout`, or `io-timeout` with operation `:wait` for a TLS wait), `io-socket:io-socket-error`, or the cl+ssl / handshake error. `connect` signals them; `ws:send` / `ws:ping` signal the write timeout; the read timeout arrives as the `:error` event, since frames are read on the driver's own thread.
+**Conditions.** A timeout is `ws-driver-timeout-error` (a `ws-protocol:ws-timeout-error`); a connect that fails (refused, reset, TLS or handshake error) is `ws-driver-connection-error` (a `ws-protocol:ws-connection-error`). `ws-protocol:ws-error-cause` (ws-protocol 0.5.0) returns the original condition (the 0.7.0 alias `ws-driver-error-cause` was removed in 0.8.0): an `io-socket:io-timeout` subclass (`io-connect-timeout`, `io-read-timeout`, `io-write-timeout`, or `io-timeout` with operation `:wait` for a TLS wait), `io-socket:io-socket-error`, or the cl+ssl / handshake error. `connect` signals them; `ws:send` / `ws:ping` signal the write timeout; the read timeout arrives as the `:error` event, since frames are read on the driver's own thread.
 
 **Limits** (io-socket's): TLS waits are bounded on SBCL only; on ECL and other Lisps without io-socket write support, writes are not bounded. Over `wss://` on SBCL the cl+ssl stream is wrapped with `io-socket:wrap-tls` (system `io-socket/tls`, io-socket ≥ 0.3.0): the read thread and senders share one TLS stream on a non-blocking socket, with or without `:read-timeout` / `:write-timeout` ([io-protocol#12](https://github.com/egao1980/io-protocol/issues/12), fixed). `io-socket/tls` is SBCL only (and not tested on Windows by io-socket); on other Lisps `wss://` uses cl+ssl's own stream as before, and its read and write bounds are per frame (and per 64 KiB) under `with-io-deadline`. The read thread blocks in its read with no polling; `close` wakes it with `io-socket:deadline-stream-shutdown` on every OS, Windows included. The server side (Clack/Hunchentoot, `http2/server`) owns its sockets and is unchanged.
 
