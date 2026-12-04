@@ -42,8 +42,7 @@ cat >"$SMOKE_LISP" <<'EOF'
 (setf (uiop:getenv "WS_PROTOCOL_WSS_CHILD") "1")
 (asdf:test-system "ws-backend-websocket-driver")
 (format t "~&WSS SMOKE OK~%")
-#+sbcl (sb-ext:exit :code 0 :abort t)
-#-sbcl (uiop:quit 0)
+(uiop:quit 0)
 EOF
 
 if [[ ! -f "$QL/setup.lisp" ]]; then
