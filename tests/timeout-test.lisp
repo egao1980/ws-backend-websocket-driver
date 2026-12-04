@@ -272,10 +272,10 @@ join-timeouts reader-exited-p)."
     (ok (null (backend-read-timeout b)))
     (ok (null (backend-write-timeout b)))))
 
-(deftest ws-driver-error-cause-alias
-  ;; Deprecated alias (0.7.0, removed in 0.8.0) reads the ws-error slot.
+(deftest ws-error-cause-reads-the-io-condition
+  ;; The 0.7.0 alias WS-DRIVER-ERROR-CAUSE is gone in 0.8.0.
   (let* ((original (make-condition 'io-socket:io-timeout :seconds 1))
          (c (ws-backend-websocket-driver::%ws-error-for original "connect")))
     (ok (typep c 'ws-driver-timeout-error))
     (ok (eq original (ws-error-cause c)))
-    (ok (eq original (ws-driver-error-cause c)))))
+    (ok (null (find-symbol "WS-DRIVER-ERROR-CAUSE" :ws-backend-websocket-driver)))))

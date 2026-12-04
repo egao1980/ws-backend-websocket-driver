@@ -18,8 +18,6 @@
            #:backend-read-timeout
            #:backend-write-timeout
            #:ws-driver-timeout-error
-           #:ws-driver-connection-error
-           ;; deprecated 0.7.0, removed in 0.8.0: ws-protocol:ws-error-cause
-           #:ws-driver-error-cause))
+           #:ws-driver-connection-error))
 
 (in-package #:ws-backend-websocket-driver)

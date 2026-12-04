@@ -1,9 +1,9 @@
 (defsystem "ws-backend-websocket-driver"
-  :version "0.7.2"
+  :version "0.8.0"
   :description "websocket-driver backend for ws-protocol (H1 Upgrade + H2 Extended CONNECT server + deflate)"
   :author "egao1980"
   :license "MIT"
-  :depends-on ((:version "ws-protocol" "0.5.0")
+  :depends-on ((:version "ws-protocol" "0.6.0")
                "websocket-driver-client" "event-emitter" "usocket"
                (:version "io-socket" "0.3.0")
                ;; wss:// reader and writer threads share one TLS stream
@@ -42,6 +42,7 @@
                (:file "close-test")
                (:file "timeout-test")
                (:file "wss-test")
+               (:file "mount-test")
                (:file "h2-server-test"))
   :perform (test-op (o c)
                     (let* ((before (symbol-call :bt2 :all-threads))
