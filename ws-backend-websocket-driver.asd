@@ -1,7 +1,7 @@
 (defsystem "ws-backend-websocket-driver"
   :version "0.8.0"
   :description "websocket-driver backend for ws-protocol (H1 Upgrade + H2 Extended CONNECT server + deflate)"
-  :author "egao1980"
+  :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ((:version "ws-protocol" "0.6.0")
                "websocket-driver-client" "event-emitter" "usocket"
