@@ -62,7 +62,10 @@
                (ws:send conn "h2-echo")
                (ok (%wait (lambda () (equal got "h2-echo")) :timeout 8.0))
                (ok (equal "h2-echo" got)))))
-      (ignore-errors (stop-ws-server server)))))
+      (ignore-errors (stop-ws-server server))
+      ;; http-backend-async >= 0.3.0 runs the connection on its process-wide
+      ;; shared I/O group; its thread outlives the connection. Stop it here.
+      (funcall (find-symbol "SHUTDOWN-IO-GROUPS" async)))))
 
 (deftest h2-ws-echo-live
   "Local wss:// echo via RFC 8441 Extended CONNECT (async client)."
