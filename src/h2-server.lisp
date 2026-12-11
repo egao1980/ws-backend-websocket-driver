@@ -60,7 +60,9 @@ about even when the system is loaded: a loaded system skips it."
 
 (defun %h2-ws-send-frame (conn data &key (type :text) code)
   (when (h2-ws-closed-p conn)
-    (error 'ws-protocol:ws-connection-error :message "WebSocket is closed"))
+    (error 'ws-protocol:ws-connection-closed
+           :connection conn
+           :operation (case type (:text 'send-text) (:binary 'send-binary) (t type))))
   (%ensure-fast-websocket)
   (let* ((compose (symbol-function (%fw "COMPOSE-FRAME")))
          (write (%h2 "WRITE-DATA-FRAME" :http2/core))

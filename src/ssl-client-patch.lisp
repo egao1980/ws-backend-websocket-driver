@@ -248,16 +248,28 @@ WITH-IO-DEADLINE of the write timeout."
           (write-sequence frame stream)
           (force-output stream)))))
 
+(defun %write-failed (client condition)
+  "A write to CLIENT failed with CONDITION (not a timeout): close it. Inside a
+caller's send (*SENDING*) that is WS-CONNECTION-CLOSED with CONDITION as
+cause (#24); frames the driver writes itself (pong, close) stay quiet."
+  (ignore-errors (wsd:close-connection client))
+  (when *sending*
+    (error 'ws-connection-closed :connection (car *sending*)
+                                 :operation (cdr *sending*)
+                                 :message "the write failed"
+                                 :cause condition)))
+
 (defun %send-frame (client frame)
   "SEND's write. An io-socket timeout drops the connection (reset) and is
 signalled again as an IO-SOCKET:IO-TIMEOUT; any other error closes the
-connection quietly, as websocket-driver's own SEND does."
+connection, quietly for the driver's own frames, as WS-CONNECTION-CLOSED in a
+caller's send (%WRITE-FAILED)."
   (let ((link (%client-link client))
         (stream (wsd:socket client)))
     (if (null link)
         ;; Opened before this file loaded.
         (handler-case (progn (write-sequence frame stream) (force-output stream))
-          (error () (wsd:close-connection client)))
+          (error (e) (%write-failed client e)))
         (handler-case (%write-frame link stream frame)
           ((or io-socket:io-timeout #+sbcl sb-sys:deadline-timeout) (e)
             (let ((timeout (%as-io-timeout e 'io-socket:io-write-timeout
@@ -265,8 +277,8 @@ connection quietly, as websocket-driver's own SEND does."
               (setf (%link-failed-p link) t)
               (ignore-errors (wsd:close-connection client))
               (error timeout)))
-          (error ()
-            (wsd:close-connection client))))))
+          (error (e)
+            (%write-failed client e))))))
 
 (defun %report-io-timeout (client timeout what)
   "Emit :ERROR on CLIENT with the WS-DRIVER-TIMEOUT-ERROR for TIMEOUT."

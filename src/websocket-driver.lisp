@@ -144,23 +144,31 @@ WS-CONNECTION-ERROR), the original condition as WS-DRIVER-ERROR-CAUSE."
               (fail e))))))))
 
 (defmethod send-text ((connection websocket-driver-connection) text &key)
-  "A write past the backend's :WRITE-TIMEOUT drops the connection and is
-WS-DRIVER-TIMEOUT-ERROR."
-  (%with-io-errors ("send")
-    (if (connection-deflate-p connection)
-        (%send-deflated connection text :text)
-        (websocket-driver:send-text (connection-driver connection) text))))
+  "On a closing or closed connection, or when the write fails and closes it,
+WS-CONNECTION-CLOSED (ENSURE-CONNECTION-OPEN, #24). A write past the
+backend's :WRITE-TIMEOUT drops the connection and is WS-DRIVER-TIMEOUT-ERROR."
+  (when (ensure-connection-open connection 'send-text)
+    (let ((*sending* (cons connection 'send-text)))
+      (%with-io-errors ("send")
+        (if (connection-deflate-p connection)
+            (%send-deflated connection text :text)
+            (websocket-driver:send-text (connection-driver connection) text))))))
 
 (defmethod send-binary ((connection websocket-driver-connection) octets &key)
   "As SEND-TEXT."
-  (%with-io-errors ("send")
-    (if (connection-deflate-p connection)
-        (%send-deflated connection octets :binary)
-        (websocket-driver:send-binary (connection-driver connection) octets))))
+  (when (ensure-connection-open connection 'send-binary)
+    (let ((*sending* (cons connection 'send-binary)))
+      (%with-io-errors ("send")
+        (if (connection-deflate-p connection)
+            (%send-deflated connection octets :binary)
+            (websocket-driver:send-binary (connection-driver connection) octets))))))
 
 (defmethod ping ((connection websocket-driver-connection) &optional payload &key)
-  (%with-io-errors ("ping")
-    (websocket-driver:send-ping (connection-driver connection) payload)))
+  "As SEND-TEXT."
+  (when (ensure-connection-open connection 'ping)
+    (let ((*sending* (cons connection 'ping)))
+      (%with-io-errors ("ping")
+        (websocket-driver:send-ping (connection-driver connection) payload)))))
 
 (defmethod close-connection ((connection websocket-driver-connection)
                              &key code reason)
