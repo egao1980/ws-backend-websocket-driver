@@ -21,6 +21,10 @@ backend binds it around START-CONNECTION from its :CONNECT-TIMEOUT.")
 (defvar *write-timeout* nil
   "Idle write window in seconds after the handshake, or NIL (none).")
 
+(defvar *sending* nil
+  "(CONNECTION . OPERATION) while a caller's SEND-TEXT, SEND-BINARY or PING
+writes, else NIL. A failed write then signals WS-CONNECTION-CLOSED (#24).")
+
 (define-condition ws-driver-timeout-error (ws-timeout-error) ()
   (:documentation "A connect, opening handshake, read or write ran past its
 timeout. WS-ERROR-CAUSE (ws-protocol 0.5.0) is the io-socket condition (an

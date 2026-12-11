@@ -227,3 +227,45 @@
 (deftest peer-eof-closes-client
   "The peer drops TCP without a close frame: same cooperative close path."
   (%peer-close-assertions :eof))
+
+(defun %closed-send-assertions (conn label)
+  "Every send on closed CONN is WS-CONNECTION-CLOSED; CONTINUE drops it."
+  (ok (signals (ws:send conn "x") 'ws-connection-closed)
+      (format nil "~A: send text signals" label))
+  (ok (signals (ws:send conn (make-array 1 :element-type '(unsigned-byte 8)
+                                           :initial-element 1)
+                        :type :binary)
+        'ws-connection-closed)
+      (format nil "~A: send binary signals" label))
+  (ok (signals (ws:ping conn) 'ws-connection-closed)
+      (format nil "~A: ping signals" label))
+  (let ((e (handler-case (ws:send conn "x") (ws-connection-closed (e) e))))
+    (ok (and e (eq conn (ws-connection-closed-connection e))
+             (eq 'send-text (ws-connection-closed-operation e)))
+        (format nil "~A: connection and operation" label)))
+  (ok (null (handler-bind ((ws-connection-closed #'continue))
+              (ws:send conn "x")))
+      (format nil "~A: CONTINUE drops the message" label)))
+
+(deftest send-after-local-close-signals
+  "#24: ws:send after ws:close was a silent drop."
+  (let ((*ws-backend* (make-websocket-driver-backend)))
+    (with-echo-server ()
+      (let ((conn (ws:connect (echo-url))))
+        (ws:close conn)
+        (ok (eq :closed (ready-state conn)))
+        (%closed-send-assertions conn "local close")))))
+
+(deftest send-after-peer-close-signals
+  "#24: a send after the peer closed (close frame, then EOF) signals too."
+  (let ((*ws-backend* (make-websocket-driver-backend)))
+    (dolist (behaviour '(:close-frame :eof))
+      (multiple-value-bind (url peer) (%start-raw-peer behaviour)
+        (let ((conn (ws:connect url)))
+          (unwind-protect
+               (progn
+                 (ok (%wait (lambda () (eq :closed (ready-state conn))))
+                     (format nil "~S: state :closed" behaviour))
+                 (%closed-send-assertions conn (format nil "peer ~(~A~)" behaviour)))
+            (ws:close conn)
+            (bt2:join-thread peer)))))))
