@@ -269,3 +269,115 @@
                  (%closed-send-assertions conn (format nil "peer ~(~A~)" behaviour)))
             (ws:close conn)
             (bt2:join-thread peer)))))))
+
+;;; #13: permessage-deflate sends wrote frames to the socket without the
+;;; ready-state checks of websocket-driver's SEND.
+
+(defun %start-deflate-server (on-connect)
+  "A deflate ws server on a random port. Returns the server and its URL."
+  (let* ((backend (make-websocket-driver-backend))
+         (port (+ 19000 (random 2000)))
+         (server (make-ws-server backend :host "127.0.0.1" :port port
+                                         :path "/echo"
+                                         :compression :deflate
+                                         :on-connect on-connect)))
+    (start-ws-server server)
+    (sleep 0.3)
+    (values server (format nil "ws://127.0.0.1:~A/echo" port))))
+
+(defun %send-loop (conn send record)
+  "Call SEND on CONN until it signals; RECORD gets :CLOSED for
+   WS-CONNECTION-CLOSED, :FINISHED if it never does, else the condition."
+  (handler-case
+      (progn
+        (loop repeat 20000
+              do (funcall send conn (make-string 2000 :initial-element #\a)))
+        (funcall record :finished))
+    (ws-connection-closed () (funcall record :closed))
+    (error (e) (funcall record e))))
+
+(defun %only-closed-p (outcomes)
+  (every (lambda (o) (member o '(:closed :finished))) outcomes))
+
+(deftest deflate-send-racing-local-close-signals
+  "#13: a client sender looping ws:send while another thread calls ws:close
+   sees WS-CONNECTION-CLOSED, never a raw stream or socket error."
+  (let ((outcomes '())
+        (lock (bt2:make-lock)))
+    (multiple-value-bind (server url)
+        (%start-deflate-server (lambda (conn) (declare (ignore conn))))
+      (unwind-protect
+           (let ((*ws-backend* (make-websocket-driver-backend)))
+             (dotimes (i 10)
+               (let* ((conn (ws:connect url :compression :deflate))
+                      (sender (bt2:make-thread
+                               (lambda ()
+                                 (%send-loop conn #'ws:send
+                                             (lambda (o)
+                                               (bt2:with-lock-held (lock)
+                                                 (push o outcomes)))))
+                               :name "deflate sender")))
+                 (ok (connection-deflate-p conn))
+                 (sleep (random 0.02))
+                 (ws:close conn)
+                 (bt2:join-thread sender)
+                 (%closed-send-assertions conn (format nil "deflate round ~D" i)))))
+        (stop-ws-server server)))
+    (ok (= 10 (length outcomes)))
+    (ok (%only-closed-p outcomes) (format nil "outcomes ~S" outcomes))))
+
+(deftest deflate-server-send-racing-peer-close-signals
+  "#13: a server sender looping SEND-TEXT while the client closes sees
+   WS-CONNECTION-CLOSED, never a raw stream or socket error."
+  (let ((outcomes '())
+        (threads '())
+        (lock (bt2:make-lock)))
+    (multiple-value-bind (server url)
+        (%start-deflate-server
+         (lambda (conn)
+           (bt2:with-lock-held (lock)
+             (push (bt2:make-thread
+                    (lambda ()
+                      (%wait (lambda () (eq :open (ready-state conn))))
+                      (%send-loop conn #'send-text
+                                  (lambda (o)
+                                    (bt2:with-lock-held (lock)
+                                      (push o outcomes)))))
+                    :name "deflate server sender")
+                   threads))))
+      (unwind-protect
+           (let ((*ws-backend* (make-websocket-driver-backend)))
+             (dotimes (i 10)
+               (let ((conn (ws:connect url :compression :deflate)))
+                 (sleep (+ 0.05 (random 0.05)))
+                 (ws:close conn))))
+        (mapc #'bt2:join-thread (bt2:with-lock-held (lock) threads))
+        (stop-ws-server server)))
+    (ok (= 10 (length outcomes)))
+    (ok (%only-closed-p outcomes)
+        (format nil "outcomes ~{~A~^; ~}" outcomes))))
+
+(deftest deflate-send-while-connecting-is-queued
+  "#13: a deflate send from on-connect (state :CONNECTING) waits for the
+   handshake, as websocket-driver queues an uncompressed one. It used to be
+   written before the 101 response: Sec-WebSocket-Accept mismatch."
+  (let ((got nil)
+        (sent nil))
+    (multiple-value-bind (server url)
+        (%start-deflate-server
+         (lambda (conn)
+           (on-event conn :message (lambda (msg) (send-text conn msg)))
+           (setf sent (list (ready-state conn) (send-text conn "hello")))))
+      (unwind-protect
+           (let ((*ws-backend* (make-websocket-driver-backend)))
+             (ws:with-connection (conn url :compression :deflate)
+               (ok (connection-deflate-p conn) "handshake completed")
+               (ws:on conn :message (lambda (msg) (push msg got)))
+               (ws:send conn "go")
+               (ok (%wait (lambda () (member "go" got :test #'equal))))
+               ;; "hello" may arrive before the handler above is on.
+               (ok (member (reverse got) '(("go") ("hello" "go")) :test #'equal)
+                   (format nil "received ~S" (reverse got)))))
+        (stop-ws-server server)))
+    (ok (eq :connecting (first sent)) "on-connect ran while :CONNECTING")
+    (ok (second sent) "the send was queued")))

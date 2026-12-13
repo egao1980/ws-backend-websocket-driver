@@ -36,7 +36,8 @@
                               :role :server
                               :deflate-p accept-p)))
     (when accept-p
-      (%install-deflate-parser conn))
+      (%install-deflate-parser conn)
+      (%install-deflate-send conn))
     conn))
 
 (defmethod accept-response ((connection websocket-driver-connection))

@@ -57,6 +57,8 @@ Seconds may be any non-negative real or `nil`. With nothing passed, only the con
 
 **Closed connection (0.9.0, ws-protocol 0.7.0).** `ws:send` / `ws:ping` after `ws:close`, or after the peer closed, signal `ws-protocol:ws-connection-closed` (a `ws-connection-error`); nothing is sent. Restart `continue` drops the message. A write that fails and closes the connection mid-send signals it too, with the socket error as `ws-error-cause`.
 
+**permessage-deflate sends (0.9.1).** Compressed sends follow the same rules: a send racing `ws:close` (either side) signals `ws-connection-closed`, never a raw socket error; a server send from `on-connect` (still `:connecting`) is queued and written after the handshake, as websocket-driver does for uncompressed frames.
+
 **Limits** (io-socket's): TLS waits are bounded on SBCL only; on ECL and other Lisps without io-socket write support, writes are not bounded. Over `wss://` on SBCL the cl+ssl stream is wrapped with `io-socket:wrap-tls` (system `io-socket/tls`, io-socket ≥ 0.3.0): the read thread and senders share one TLS stream on a non-blocking socket, with or without `:read-timeout` / `:write-timeout` ([io-protocol#12](https://github.com/egao1980/io-protocol/issues/12), fixed). `io-socket/tls` is SBCL only (and not tested on Windows by io-socket); on other Lisps `wss://` uses cl+ssl's own stream as before, and its read and write bounds are per frame (and per 64 KiB) under `with-io-deadline`. The read thread blocks in its read with no polling; `close` wakes it with `io-socket:deadline-stream-shutdown` on every OS, Windows included. The server side (Clack/Hunchentoot, `http2/server`) owns its sockets and is unchanged.
 
 Stock websocket-driver `0.2.0` frees the per-connect `SSL_CTX` (`:auto-free-p t`)
