@@ -138,6 +138,21 @@
            (error 'ws-protocol-error
                   :message (format nil "permessage-deflate inflate failed: ~A" c))))))))
 
+(defun %server-write-failed (conn condition)
+  "A server write to CONN failed with CONDITION. As websocket-driver's server
+SEND: mark the driver closed and emit :close 1006. Inside a caller's send
+(*SENDING*) then WS-CONNECTION-CLOSED with CONDITION as cause (#13)."
+  (let ((driver (connection-driver conn)))
+    (unless (eq (websocket-driver:ready-state driver) :closed)
+      (setf (websocket-driver:ready-state driver) :closed)
+      (websocket-driver:emit :close driver
+                             :code 1006 :reason "websocket connection closed"))
+    (when *sending*
+      (error 'ws-connection-closed :connection (car *sending*)
+                                   :operation (cdr *sending*)
+                                   :message "the write failed"
+                                   :cause condition))))
+
 (defun %write-raw-frame (conn frame)
   (let ((socket (%driver-socket (connection-driver conn))))
     (if (eq (connection-role conn) :server)
@@ -145,15 +160,51 @@
           (unless write
             (error 'ws-connection-error
                    :message "clack.socket:WRITE-SEQUENCE-TO-SOCKET missing"))
-          (funcall write socket frame))
+          (handler-case (funcall write socket frame)
+            (error (e) (%server-write-failed conn e))))
         ;; Client: the same bounded write as websocket-driver's SEND.
         (%send-frame (connection-driver conn) frame))))
 
-(defun %send-deflated (conn data type)
+(defun %deflate-frame (conn data type)
+  "DATA compressed into one RSV1 frame of TYPE (octets), masked on a client."
   (let* ((compressed (deflate-message data))
          (masking (eq (connection-role conn) :client))
          (compose (or (find-symbol "COMPOSE-FRAME" :fast-websocket)
                       (error "fast-websocket:COMPOSE-FRAME missing")))
          (frame (funcall compose compressed :type type :masking masking)))
     (setf (aref frame 0) (logior (aref frame 0) #x40))
-    (%write-raw-frame conn frame)))
+    frame))
+
+(defun %flush-deflate-queue (conn)
+  "Write the frames queued while :CONNECTING, oldest first, while CONN is
+open; drop the rest. The caller holds the deflate lock."
+  (loop for frame in (shiftf (%deflate-queue conn) nil)
+        while (eq (ready-state conn) :open)
+        do (%write-raw-frame conn frame)))
+
+(defun %install-deflate-send (conn)
+  "Flush CONN's queued deflate frames once its handshake is done."
+  (on :open (connection-driver conn)
+      (lambda (&rest args)
+        (declare (ignore args))
+        (bt2:with-recursive-lock-held ((%deflate-lock conn))
+          (%flush-deflate-queue conn)))))
+
+(defun %send-deflated (conn data type)
+  "Send DATA as one permessage-deflate frame of TYPE, with the ready-state
+rules of websocket-driver's SEND (#13): while :CONNECTING it is queued and
+written once the handshake is done; on a closing or closed connection it is
+WS-CONNECTION-CLOSED (ENSURE-CONNECTION-OPEN, CONTINUE drops it). One frame
+is written at a time."
+  (let ((frame (%deflate-frame conn data type)))
+    (bt2:with-recursive-lock-held ((%deflate-lock conn))
+      (cond
+        ((eq (ready-state conn) :connecting)
+         (setf (%deflate-queue conn) (nconc (%deflate-queue conn) (list frame)))
+         t)
+        (t
+         (%flush-deflate-queue conn)
+         ;; Checked again: a close may have run since SEND-TEXT's check.
+         (when (ensure-connection-open conn (if *sending* (cdr *sending*) 'send-text))
+           (%write-raw-frame conn frame)
+           t))))))

@@ -48,7 +48,12 @@ NIL, no bound) are idle windows for the open connection. Seconds or NIL."
    (deflate-p :initarg :deflate-p :accessor connection-deflate-p :initform nil)
    (pending-compressed-p :initform nil :accessor %pending-compressed-p)
    (pending-text-p :initform nil :accessor %pending-text-p)
-   (message-handlers :initform nil :accessor %message-handlers)))
+   (message-handlers :initform nil :accessor %message-handlers)
+   ;; permessage-deflate sends (deflate.lisp, #13): one writer at a time,
+   ;; frames sent while :CONNECTING wait here for the handshake.
+   (deflate-lock :initform (bt2:make-recursive-lock :name "ws deflate send")
+     :reader %deflate-lock)
+   (deflate-queue :initform nil :accessor %deflate-queue)))
 
 (defun %alist-headers (headers)
   "Normalize to (string . string) for websocket-driver additional-headers."
@@ -114,7 +119,8 @@ WS-CONNECTION-ERROR), the original condition as WS-DRIVER-ERROR-CAUSE."
           (error 'unsupported-operation :operation :proxy
                                         :message "websocket-driver backend does not support :proxy yet"))
         (when (eq compression :deflate)
-          (%install-deflate-parser conn))
+          (%install-deflate-parser conn)
+          (%install-deflate-send conn))
         (flet ((fail (e)
                  (ignore-errors (websocket-driver:close-connection driver))
                  (error (%ws-error-for e "connect"))))
