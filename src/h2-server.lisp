@@ -90,7 +90,7 @@ about even when the system is loaded: a loaded system skips it."
                    (lambda (payload &key code)
                      (declare (ignore payload))
                      (setf (h2-ws-closed-p conn) t
-                           (ws-protocol:%connection-ready-state conn) :closed)
+                           (ws-protocol:ready-state conn) :closed)
                      (%h2-ws-fire conn :close :code code :reason nil))
                    :error-callback
                    (lambda (code reason)
@@ -115,7 +115,7 @@ about even when the system is loaded: a loaded system skips it."
       (setf (h2-ws-stream-conn stream) conn)
       (%install-h2-ws-parser conn)
       (funcall send stream '((:status "200")) :end-stream nil)
-      (setf (ws-protocol:%connection-ready-state conn) :open)
+      (setf (ws-protocol:ready-state conn) :open)
       (let ((on-connect (h2-ws-server-on-connect connection)))
         (when on-connect
           (funcall on-connect conn)))
@@ -174,7 +174,7 @@ about even when the system is loaded: a loaded system skips it."
              (let ((conn (h2-ws-stream-conn stream)))
                (when (and conn (not (h2-ws-closed-p conn)))
                  (setf (h2-ws-closed-p conn) t
-                       (ws-protocol:%connection-ready-state conn) :closed)
+                       (ws-protocol:ready-state conn) :closed)
                  (%h2-ws-fire conn :close :code nil :reason "peer end")))))
     (setf *h2-ws-ready* t)
     t))
@@ -191,11 +191,11 @@ about even when the system is loaded: a loaded system skips it."
 (defmethod close-connection ((connection h2-ws-connection) &key code reason)
   (declare (ignore reason))
   (unless (h2-ws-closed-p connection)
-    (setf (ws-protocol:%connection-ready-state connection) :closing)
+    (setf (ws-protocol:ready-state connection) :closing)
     (ignore-errors
       (%h2-ws-send-frame connection #() :type :close :code (or code 1000)))
     (setf (h2-ws-closed-p connection) t
-          (ws-protocol:%connection-ready-state connection) :closed))
+          (ws-protocol:ready-state connection) :closed))
   t)
 
 (defmethod on-event ((connection h2-ws-connection) event handler)
