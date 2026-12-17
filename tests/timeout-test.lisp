@@ -222,7 +222,7 @@ join-timeouts reader-exited-p)."
   (%call-with-raw-server
    (lambda (s) (%upgrade-then s #'%drain))
    (lambda (port)
-     (let ((*ws-backend* (make-websocket-driver-backend)))
+     (let ((*ws-backend* (make-websocket-driver-backend :close-timeout 0)))
        (dotimes (i 5)
          (let ((conn (ws:connect (format nil "ws://127.0.0.1:~D/" port))))
            ;; Let the read thread reach its blocking read.

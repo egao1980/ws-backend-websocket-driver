@@ -110,7 +110,7 @@
    leaving the thread alone. Once the handler returns, the thread exits by
    itself and closes the socket."
   (with-echo-server ()
-    (let ((*ws-backend* (make-websocket-driver-backend))
+    (let ((*ws-backend* (make-websocket-driver-backend :close-timeout 0))
           (entered (bt2:make-semaphore))
           (release (bt2:make-semaphore))
           (warning nil)
