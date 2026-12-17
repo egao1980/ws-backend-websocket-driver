@@ -34,32 +34,21 @@
   ;; 03 00 is an empty static final block (zlib -MAX_WBITS workaround).
   (coerce #(3 0) '(simple-array (unsigned-byte 8) (*))))
 
-(defun inflate-message (data)
-  "RFC 7692 decompress: append 00 00 FF FF plus a final empty block."
+(defun inflate-message (data &key max-output)
+  "RFC 7692 decompress: append 00 00 FF FF plus a final empty block. With
+MAX-OUTPUT (octets), inflating stops past it with
+COMPRESSION-PROTOCOL:COMPRESSION-LIMIT-EXCEEDED; the output is never
+allocated in full."
   (let* ((octets (%as-octets data))
          (n (length octets))
          (padded (make-array (+ n 6) :element-type '(unsigned-byte 8))))
     (replace padded octets)
     (replace padded +deflate-sync-tail+ :start1 n)
     (replace padded +deflate-final-block+ :start1 (+ n 4))
-    (compression-protocol:decompress padded :algorithm :deflate)))
-
-(defun %ws-base-sym (name)
-  (or (find-symbol name :websocket-driver.ws.base)
-      (error "websocket-driver.ws.base missing ~A" name)))
-
-(defun %parser-slot ()
-  (or (find-symbol "PARSER" :websocket-driver.ws.base)
-      (error "websocket-driver.ws.base::PARSER missing")))
-
-(defun %driver-parser (driver)
-  (slot-value driver (%parser-slot)))
-
-(defun %set-driver-parser (driver value)
-  (setf (slot-value driver (%parser-slot)) value))
-
-(defun %driver-socket (driver)
-  (funcall (symbol-function (%ws-base-sym "SOCKET")) driver))
+    (if max-output
+        (compression-protocol:decompress padded :algorithm :deflate
+                                                :max-output max-output)
+        (compression-protocol:decompress padded :algorithm :deflate))))
 
 (defun %header-get (headers name)
   (when (hash-table-p headers)
@@ -69,74 +58,77 @@
               when (string-equal (string k) name)
                 return v))))
 
-(defun %with-captured-http-headers (thunk)
-  "Run THUNK while wrapping fast-http:MAKE-PARSER so the handshake
-   header-callback is visible. Returns (values thunk-result headers)."
-  (let ((captured nil)
-        (make (find-symbol "MAKE-PARSER" :fast-http)))
-    (if (and make (fboundp make))
-        (let ((orig (symbol-function make)))
-          (unwind-protect
-               (progn
-                 (setf (symbol-function make)
-                       (lambda (http &rest keys &key header-callback
-                                &allow-other-keys)
-                         (apply orig http
-                                :header-callback
-                                (lambda (headers)
-                                  (setf captured headers)
-                                  (when header-callback
-                                    (funcall header-callback headers)))
-                                (loop for (k v) on keys by #'cddr
-                                      unless (eq k :header-callback)
-                                        collect k and collect v))))
-                 (values (funcall thunk) captured))
-            (setf (symbol-function make) orig)))
-        (values (funcall thunk) nil))))
-
 (defun %install-deflate-parser (conn)
-  "Strip RSV1 (and rewrite text→binary) so fast-websocket accepts the frame."
-  (let* ((driver (connection-driver conn))
-         (orig (%driver-parser driver)))
-    (unless (functionp orig)
+  "Expect permessage-deflate frames on CONN: PARSE strips their RSV1 (see the
+PARSE method below)."
+  (let ((driver (connection-driver conn)))
+    (unless (typep driver '%driver-mixin)
       (error 'ws-connection-error
-             :message "websocket-driver parser missing before deflate wrap"))
-    (%set-driver-parser
-     driver
-     (lambda (data &key start end)
-       (let ((start (or start 0))
-             (end (or end (length data))))
-         (when (and (vectorp data) (< start end))
-           (let ((b (aref data start)))
-             (when (logtest #x40 b)
-               (let ((opcode (logand b #x0F)))
-                 (setf (%pending-compressed-p conn) t
-                       (%pending-text-p conn) (= opcode 1))
-                 (setf (aref data start)
-                       (logior (logand b #x80)
-                               (logand b #x30)
-                               (if (= opcode 1) 2 opcode)))))))
-         (funcall orig data :start start :end end))))))
+             :message "websocket-driver driver is not this backend's"))
+    (setf (%driver-connection driver) conn
+          (%driver-rsv1-p driver) t)))
+
+(defmethod websocket-driver.ws.base:parse :around ((driver %driver-mixin) data
+                                                   &key start end)
+  "Strip RSV1 (and rewrite text to binary) so fast-websocket accepts a
+permessage-deflate frame; remember it was compressed for the :MESSAGE bridge."
+  (let ((start (or start 0))
+        (end (or end (length data)))
+        (conn (%driver-connection driver)))
+    (when (and conn (%driver-rsv1-p driver) (vectorp data) (< start end))
+      (let ((b (aref data start)))
+        (when (logtest #x40 b)
+          (let ((opcode (logand b #x0F)))
+            (setf (%pending-compressed-p conn) t
+                  (%pending-text-p conn) (= opcode 1))
+            (setf (aref data start)
+                  (logior (logand b #x80)
+                          (logand b #x30)
+                          (if (= opcode 1) 2 opcode)))))))
+    (call-next-method driver data :start start :end end)))
 
 (defun %maybe-inflate-message (conn msg)
+  "MSG, inflated when it came in a permessage-deflate frame. A message that
+inflates past CONN's max-message-size is WS-DRIVER-MESSAGE-TOO-LARGE (#31);
+one that does not inflate, or is no UTF-8 for a text message,
+WS-PROTOCOL-ERROR."
   (cond
     ((not (%pending-compressed-p conn))
      msg)
     (t
-     (let ((text-p (%pending-text-p conn)))
+     (let ((text-p (%pending-text-p conn))
+           (limit (connection-max-message-size conn)))
        (setf (%pending-compressed-p conn) nil
              (%pending-text-p conn) nil)
        (handler-case
            (let* ((octets (if (stringp msg)
                               (babel:string-to-octets msg :encoding :iso-8859-1)
                               msg))
-                  (raw (inflate-message octets)))
+                  (raw (inflate-message octets :max-output limit)))
              (if text-p
                  (babel:octets-to-string raw :encoding :utf-8)
                  raw))
+         (compression-protocol:compression-limit-exceeded (c)
+           (error 'ws-driver-message-too-large
+                  :limit limit :cause c
+                  :message (format nil "the peer's message inflates past the ~
+                                        limit of ~:D octets" limit)))
          (error (c)
            (error 'ws-protocol-error
+                  :cause c
                   :message (format nil "permessage-deflate inflate failed: ~A" c))))))))
+
+(defun %inflate-or-fail (conn msg)
+  "MSG as %MAYBE-INFLATE-MESSAGE gives it, on the thread that parsed it. A
+message that fails there fails CONN instead (#32): :ERROR, close 1009 when it
+is too large, else 1007; then NIL."
+  (handler-case (%maybe-inflate-message conn msg)
+    (ws-driver-message-too-large (e)
+      (%fail-driver (connection-driver conn) e 1009)
+      nil)
+    (ws-protocol-error (e)
+      (%fail-driver (connection-driver conn) e 1007)
+      nil)))
 
 (defun %server-write-failed (conn condition)
   "A server write to CONN failed with CONDITION. As websocket-driver's server
@@ -154,7 +146,7 @@ SEND: mark the driver closed and emit :close 1006. Inside a caller's send
                                    :cause condition))))
 
 (defun %write-raw-frame (conn frame)
-  (let ((socket (%driver-socket (connection-driver conn))))
+  (let ((socket (wsd:socket (connection-driver conn))))
     (if (eq (connection-role conn) :server)
         (let ((write (find-symbol "WRITE-SEQUENCE-TO-SOCKET" :clack.socket)))
           (unless write
@@ -169,9 +161,7 @@ SEND: mark the driver closed and emit :close 1006. Inside a caller's send
   "DATA compressed into one RSV1 frame of TYPE (octets), masked on a client."
   (let* ((compressed (deflate-message data))
          (masking (eq (connection-role conn) :client))
-         (compose (or (find-symbol "COMPOSE-FRAME" :fast-websocket)
-                      (error "fast-websocket:COMPOSE-FRAME missing")))
-         (frame (funcall compose compressed :type type :masking masking)))
+         (frame (fast-websocket:compose-frame compressed :type type :masking masking)))
     (setf (aref frame 0) (logior (aref frame 0) #x40))
     frame))
 

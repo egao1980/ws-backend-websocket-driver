@@ -17,20 +17,41 @@ or NIL (wait for frames forever).")
                   :accessor backend-write-timeout
                   :type (or null (real 0))
                   :documentation "Idle write window after the handshake, in seconds,
-or NIL (a send waits as long as the peer takes)."))
+or NIL (a send waits as long as the peer takes).")
+   (max-frame-size :initarg :max-frame-size :initform +default-max-message-size+
+                   :accessor backend-max-frame-size
+                   :type (integer 1)
+                   :documentation "Largest frame payload a client accepts from the
+server, in octets. A frame header that declares more is refused before
+anything is allocated: :ERROR with WS-DRIVER-MESSAGE-TOO-LARGE, close 1009.")
+   (max-message-size :initarg :max-message-size :initform +default-max-message-size+
+                     :accessor backend-max-message-size
+                     :type (integer 1)
+                     :documentation "Largest message, in octets, a connection accepts
+from its peer (client and server): the assembled message, and a
+permessage-deflate message after inflating. Over it: :ERROR with
+WS-DRIVER-MESSAGE-TOO-LARGE, close 1009."))
   (:default-initargs :name "websocket-driver"))
 
-(defun make-websocket-driver-backend (&key (connect-timeout 30) read-timeout write-timeout)
+(defun make-websocket-driver-backend (&key (connect-timeout 30) read-timeout write-timeout
+                                        (max-frame-size +default-max-message-size+)
+                                        (max-message-size +default-max-message-size+))
   "A websocket-driver backend. CONNECT-TIMEOUT (default 30 s) bounds the TCP
 connect and the opening handshake; READ-TIMEOUT and WRITE-TIMEOUT (default
-NIL, no bound) are idle windows for the open connection. Seconds or NIL."
+NIL, no bound) are idle windows for the open connection. Seconds or NIL.
+MAX-FRAME-SIZE and MAX-MESSAGE-SIZE (octets, default 16 MiB each) bound what
+the peer may send; over them the connection closes with 1009."
   (check-type connect-timeout (or null (real 0)))
   (check-type read-timeout (or null (real 0)))
   (check-type write-timeout (or null (real 0)))
+  (check-type max-frame-size (integer 1))
+  (check-type max-message-size (integer 1))
   (make-instance 'websocket-driver-backend
                  :connect-timeout connect-timeout
                  :read-timeout read-timeout
-                 :write-timeout write-timeout))
+                 :write-timeout write-timeout
+                 :max-frame-size max-frame-size
+                 :max-message-size max-message-size))
 
 (defmethod backend-ws-transports ((backend websocket-driver-backend))
   "RFC 6455 HTTP/1.1 Upgrade only (driver does not speak RFC 8441)."
@@ -46,6 +67,10 @@ NIL, no bound) are idle windows for the open connection. Seconds or NIL."
   ((driver :initarg :driver :reader connection-driver)
    (role :initarg :role :accessor connection-role :initform :client)
    (deflate-p :initarg :deflate-p :accessor connection-deflate-p :initform nil)
+   (max-message-size :initarg :max-message-size :initform +default-max-message-size+
+                     :reader connection-max-message-size
+                     :documentation "Inflated permessage-deflate messages stop past
+this many octets (#31).")
    (pending-compressed-p :initform nil :accessor %pending-compressed-p)
    (pending-text-p :initform nil :accessor %pending-text-p)
    (message-handlers :initform nil :accessor %message-handlers)
@@ -78,14 +103,19 @@ NIL, no bound) are idle windows for the open connection. Seconds or NIL."
                     &key transport
                       (connect-timeout (backend-connect-timeout backend))
                       (read-timeout (backend-read-timeout backend))
-                      (write-timeout (backend-write-timeout backend)))
+                      (write-timeout (backend-write-timeout backend))
+                      (max-frame-size (backend-max-frame-size backend))
+                      (max-message-size (backend-max-message-size backend)))
   "Connect over io-socket. CONNECT-TIMEOUT, READ-TIMEOUT and WRITE-TIMEOUT
-(seconds or NIL) default to BACKEND's. A timeout is WS-DRIVER-TIMEOUT-ERROR
-(a WS-TIMEOUT-ERROR), any other failure WS-DRIVER-CONNECTION-ERROR (a
-WS-CONNECTION-ERROR), the original condition as WS-DRIVER-ERROR-CAUSE."
+(seconds or NIL), MAX-FRAME-SIZE and MAX-MESSAGE-SIZE (octets) default to
+BACKEND's. A timeout is WS-DRIVER-TIMEOUT-ERROR (a WS-TIMEOUT-ERROR), any
+other failure WS-DRIVER-CONNECTION-ERROR (a WS-CONNECTION-ERROR), the
+original condition as WS-DRIVER-ERROR-CAUSE."
   (check-type connect-timeout (or null (real 0)))
   (check-type read-timeout (or null (real 0)))
   (check-type write-timeout (or null (real 0)))
+  (check-type max-frame-size (integer 1))
+  (check-type max-message-size (integer 1))
   (let ((resolved (resolve-ws-transport backend client :transport transport))
         (compression (resolve-ws-compression backend client)))
     (unless (eq resolved :http/1.1)
@@ -104,6 +134,7 @@ WS-CONNECTION-ERROR), the original condition as WS-DRIVER-ERROR-CAUSE."
                              :key #'car :test #'string-equal))))
       (let* ((driver (apply #'websocket-driver:make-client
                             url
+                            :max-length max-message-size
                             (append
                              (when protocols
                                (list :accept-protocols protocols))
@@ -113,7 +144,13 @@ WS-CONNECTION-ERROR), the original condition as WS-DRIVER-ERROR-CAUSE."
                                   :driver driver
                                   :url url
                                   :ready-state :connecting
-                                  :role :client)))
+                                  :role :client
+                                  :max-message-size max-message-size)))
+        ;; Our client class: its own START-CONNECTION, SEND and CLOSE-CONNECTION
+        ;; (ssl-client-patch.lisp); websocket-driver's are left as they are.
+        (change-class driver '%ws-client :target-url url
+                                         :connection conn
+                                         :max-frame-size max-frame-size)
         (when (ws-client-proxy client)
           ;; websocket-driver has no proxy kw — document gap; fail loudly.
           (error 'unsupported-operation :operation :proxy
@@ -125,22 +162,22 @@ WS-CONNECTION-ERROR), the original condition as WS-DRIVER-ERROR-CAUSE."
                  (ignore-errors (websocket-driver:close-connection driver))
                  (error (%ws-error-for e "connect"))))
           (handler-case
-              (multiple-value-bind (started resp)
-                  (%with-captured-http-headers
-                   (lambda ()
-                     (let ((*connect-timeout* connect-timeout)
-                           (*read-timeout* read-timeout)
-                           (*write-timeout* write-timeout))
-                       (apply #'websocket-driver:start-connection
-                              driver
-                              :verify (ws-client-verify client)
-                              (when (ws-client-ca-path client)
-                                (list :ca-path (ws-client-ca-path client)))))))
-                (declare (ignore started))
+              (progn
+                (let ((*connect-timeout* connect-timeout)
+                      (*read-timeout* read-timeout)
+                      (*write-timeout* write-timeout))
+                  (apply #'websocket-driver:start-connection
+                         driver
+                         :verify (ws-client-verify client)
+                         (when (ws-client-ca-path client)
+                           (list :ca-path (ws-client-ca-path client)))))
                 (when (eq compression :deflate)
+                  ;; The response headers as this connection's handshake saw
+                  ;; them (#34: no global hook on fast-http).
                   (setf (connection-deflate-p conn)
                         (and (permessage-deflate-accepted-p
-                              (%header-get resp "sec-websocket-extensions"))
+                              (%header-get (%driver-handshake-headers driver)
+                                           "sec-websocket-extensions"))
                              t)))
                 (setf (ws-protocol:%connection-ready-state conn) :open)
                 conn)
@@ -194,7 +231,17 @@ backend's :WRITE-TIMEOUT drops the connection and is WS-DRIVER-TIMEOUT-ERROR."
 
 (defmethod on-event ((connection websocket-driver-connection) event handler)
   (if (eq event :message)
-      (on :message (connection-driver connection)
-          (lambda (msg)
-            (funcall handler (%maybe-inflate-message connection msg))))
+      ;; One bridge per connection inflates each message once and hands it to
+      ;; every handler; a message that fails to inflate fails the connection
+      ;; instead (#32).
+      (let ((first-p (null (%message-handlers connection))))
+        (setf (%message-handlers connection)
+              (append (%message-handlers connection) (list handler)))
+        (when first-p
+          (on :message (connection-driver connection)
+              (lambda (msg)
+                (let ((message (%inflate-or-fail connection msg)))
+                  (when message
+                    (dolist (h (%message-handlers connection))
+                      (funcall h message))))))))
       (on event (connection-driver connection) handler)))

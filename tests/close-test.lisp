@@ -34,7 +34,7 @@
   (ws-backend-websocket-driver::connection-driver conn))
 
 (defun %reader-thread (conn)
-  (websocket-driver.ws.client::read-thread (%driver conn)))
+  (ws-backend-websocket-driver::%driver-read-thread (%driver conn)))
 
 (defun %socket-closed-p (conn)
   (not (open-stream-p (websocket-driver:socket (%driver conn)))))
@@ -163,8 +163,7 @@
          (stream (usocket:socket-stream socket)))
     (unwind-protect
          (let ((request (babel:octets-to-string
-                         (coerce (websocket-driver.ws.client::read-until-crlf*2 stream)
-                                 '(vector (unsigned-byte 8)))
+                         (map '(vector (unsigned-byte 8)) #'char-code (%read-request-head stream))
                          :encoding :latin-1)))
            (write-sequence
             (babel:string-to-octets

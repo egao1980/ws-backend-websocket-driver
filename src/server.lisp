@@ -16,6 +16,16 @@
 (defun %call (package name &rest args)
   (apply (%sym package name) args))
 
+(defun %ws-server-class ()
+  "%WS-SERVER: websocket-driver's SERVER with this backend's part (deflate,
+limits). Made once websocket-driver-server is loaded (it is loaded on demand)."
+  (or (find-class '%ws-server nil)
+      (progn
+        (eval `(defclass %ws-server (%driver-mixin
+                                     ,(%sym :websocket-driver.ws.server "SERVER"))
+                 ()))
+        (find-class '%ws-server))))
+
 (defmethod accept ((backend websocket-driver-backend) env &key compression)
   (%ensure-ws-server-deps)
   (let* ((want (normalize-ws-compression compression))
@@ -26,7 +36,9 @@
                   (list (cons "sec-websocket-extensions"
                               (permessage-deflate-response)))))
          (make-server (%sym :websocket-driver "MAKE-SERVER"))
+         (max-message-size (backend-max-message-size backend))
          (driver (apply make-server env
+                        :max-length max-message-size
                         (when extra (list :additional-headers extra))))
          (path (or (getf env :path-info) (getf env :request-uri) ""))
          (conn (make-instance 'websocket-driver-connection
@@ -34,7 +46,9 @@
                               :url path
                               :ready-state :connecting
                               :role :server
-                              :deflate-p accept-p)))
+                              :deflate-p accept-p
+                              :max-message-size max-message-size)))
+    (change-class driver (%ws-server-class) :connection conn)
     (when accept-p
       (%install-deflate-parser conn)
       (%install-deflate-send conn))
