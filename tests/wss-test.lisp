@@ -72,6 +72,34 @@
                           (ok (zerop join-timeouts) "WSS close: no join timeout")
                           (ok exited "WSS close: the reader has exited"))))))))
 
+(defun %wss-contexts-freed (n)
+  "Connect to the SSL echo server and close, N times. True iff every
+CL+SSL:MAKE-CONTEXT is matched by a CL+SSL:SSL-CTX-FREE (#33)."
+  #-sbcl (declare (ignore n))
+  #-sbcl t
+  #+sbcl
+  (let ((news 0)
+        (frees 0)
+        (lock (bt2:make-lock)))
+    (sb-int:encapsulate 'cl+ssl:make-context 'ws-count
+                        (lambda (f &rest args)
+                          (bt2:with-lock-held (lock) (incf news))
+                          (apply f args)))
+    (sb-int:encapsulate 'cl+ssl:ssl-ctx-free 'ws-count
+                        (lambda (f &rest args)
+                          (bt2:with-lock-held (lock) (incf frees))
+                          (apply f args)))
+    (unwind-protect
+         (let ((*ws-backend* (make-websocket-driver-backend)))
+           (dotimes (i n)
+             (ws:close (ws:connect (echo-url :path "/echo" :host "127.0.0.1")
+                                   :verify nil)))
+           (ok (and (= news n) (= frees n))
+               (format nil "WSS: ~D connects made ~D SSL contexts, freed ~D"
+                       n news frees)))
+      (sb-int:unencapsulate 'cl+ssl:make-context 'ws-count)
+      (sb-int:unencapsulate 'cl+ssl:ssl-ctx-free 'ws-count))))
+
 (defun %wss-assertions ()
   "Run WSS echo checks against an SSL echo server, then stop it.
    Returns T iff every assertion passed."
@@ -103,6 +131,7 @@
         ;; #11 over TLS: close mid-stream (shutdown(2) under cl+ssl), then fork.
         (let ((counts (%busy-close-loop 100 (echo-url :path "/flood" :host "127.0.0.1")
                                         :verify nil)))
+          (setf pass (and pass (%wss-contexts-freed 20)))
           (setf pass (and pass (ok (%all-zero-p counts)
                                    (format nil "WSS busy close: failure counts ~S" counts))))
           ;; io-protocol#12: with BOTH timeouts set the socket stays non-blocking and

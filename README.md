@@ -61,15 +61,33 @@ Seconds may be any non-negative real or `nil`. With nothing passed, only the con
 
 **Limits** (io-socket's): TLS waits are bounded on SBCL only; on ECL and other Lisps without io-socket write support, writes are not bounded. Over `wss://` on SBCL the cl+ssl stream is wrapped with `io-socket:wrap-tls` (system `io-socket/tls`, io-socket ≥ 0.3.0): the read thread and senders share one TLS stream on a non-blocking socket, with or without `:read-timeout` / `:write-timeout` ([io-protocol#12](https://github.com/egao1980/io-protocol/issues/12), fixed). `io-socket/tls` is SBCL only (and not tested on Windows by io-socket); on other Lisps `wss://` uses cl+ssl's own stream as before, and its read and write bounds are per frame (and per 64 KiB) under `with-io-deadline`. The read thread blocks in its read with no polling; `close` wakes it with `io-socket:deadline-stream-shutdown` on every OS, Windows included. The server side (Clack/Hunchentoot, `http2/server`) owns its sockets and is unchanged.
 
+## Frame and message limits (0.10.0)
+
+What a peer may send is bounded. Options of the backend, and of its `connect` per call:
+
+| Option | Default | |
+|---|---|---|
+| `:max-frame-size` | 16 MiB | Client: largest frame payload accepted from the server. A header that declares more is refused before anything is allocated; payloads are read in chunks as they arrive. |
+| `:max-message-size` | 16 MiB | Client and server: largest assembled message, and largest permessage-deflate message after inflating (`compression-protocol` `:max-output`, so a deflate bomb never allocates past it). |
+
+Over a limit the connection emits `:error` with `ws-driver-message-too-large` (a `ws-protocol:ws-protocol-error`; `ws-driver-message-too-large-size` / `-limit`, and for inflating `ws-error-cause` is `compression-protocol:compression-limit-exceeded`) and closes with **1009**. A compressed message that does not inflate, or is not UTF-8 for text, is `:error` with a `ws-protocol-error` and close **1007**; it no longer escapes into the read thread.
+
+Server side: the H1 server still reads frames with websocket-driver's reader, which allocates the declared length first ([#37](https://github.com/egao1980/ws-backend-websocket-driver/issues/37)).
+
+## websocket-driver client
+
+The client is a subclass of websocket-driver's `client` (`change-class` of `make-client`'s result) with its own `start-connection`, `send` and `close-connection`; websocket-driver's methods are not redefined, so other websocket-driver clients in the image are untouched. The handshake headers are kept per connection (no global hook on `fast-http:make-parser`). The one websocket-driver internal still used is listed in `+internals+` (src/ssl-client-patch.lisp) and checked at load ([#35](https://github.com/egao1980/ws-backend-websocket-driver/issues/35)).
+
 Stock websocket-driver `0.2.0` frees the per-connect `SSL_CTX` (`:auto-free-p t`)
 and double-closes the SSL stream on the read thread — SIGSEGV against Node/Python
 TLS ([fukamachi/websocket-driver#73](https://github.com/fukamachi/websocket-driver/issues/73)).
-`src/ssl-client-patch.lisp` applies the unmerged #74 fix at load.
+Here the context is freed once the SSL object holds its own reference (one per
+connect, none leaked), and the stream is closed once.
 
 Stock client `close-connection` also kills the read thread with
 `bt2:destroy-thread`, an asynchronous unwind that can leave a malloc lock held
-by a dead thread (#11: on macOS 26 the next `fork` dies with SIGKILL). The
-patched close is cooperative: it marks the client `:closed`, `shutdown(2)`s the
+by a dead thread (#11: on macOS 26 the next `fork` dies with SIGKILL). Our
+close is cooperative: it marks the client `:closed`, `shutdown(2)`s the
 socket so the reader reads EOF, and waits up to
 `ws-backend-websocket-driver:*read-thread-join-timeout*` (5 s) for it. The
 reader closes the socket as it exits. A reader still inside a handler past the

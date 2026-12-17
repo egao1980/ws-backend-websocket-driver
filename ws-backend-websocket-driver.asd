@@ -1,15 +1,18 @@
 (defsystem "ws-backend-websocket-driver"
-  :version "0.9.1"
+  :version "0.10.0"
   :description "websocket-driver backend for ws-protocol (H1 Upgrade + H2 Extended CONNECT server + deflate)"
   :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ((:version "ws-protocol" "0.7.0")
                "websocket-driver-client" "event-emitter" "usocket"
+               "fast-http" "fast-websocket" "quri"
                (:version "io-socket" "0.3.0")
                ;; wss:// reader and writer threads share one TLS stream
                (:feature :sbcl "io-socket/tls")
                "bordeaux-threads" "trivial-garbage"
-               "compression-protocol" "compression-backend-chipz" "babel")
+               ;; :max-output on decompress for every backend (#31)
+               (:version "compression-protocol" "0.11.1")
+               "compression-backend-chipz" "babel")
   :properties
   (:cl-repo
    (:ci (:with ("ws-protocol" "cl-stack-ssl" "fast-websocket" "http2"
@@ -41,6 +44,7 @@
                (:file "transport-test")
                (:file "close-test")
                (:file "timeout-test")
+               (:file "limits-test")
                (:file "wss-test")
                (:file "mount-test")
                (:file "h2-server-test"))

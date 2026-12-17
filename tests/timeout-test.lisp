@@ -56,8 +56,9 @@ returns."
                      (equal (subseq octets 0 4) '(10 13 10 13))))
     (map 'string #'code-char (nreverse octets))))
 
-(defun %upgrade-then (s after)
-  "Answer the opening handshake on S with 101, then call AFTER with S."
+(defun %upgrade-then (s after &key extensions)
+  "Answer the opening handshake on S with 101, then call AFTER with S.
+EXTENSIONS: a Sec-WebSocket-Extensions value to answer with, or NIL."
   (let* ((head (%read-request-head s))
          (start (search "sec-websocket-key:" (string-downcase head)))
          (key (and start
@@ -65,10 +66,13 @@ returns."
                                 (subseq head (+ start 18)
                                         (position #\Return head :start start)))))
          (reply (format nil "HTTP/1.1 101 Switching Protocols~C~CUpgrade: websocket~C~C~
-                             Connection: Upgrade~C~CSec-WebSocket-Accept: ~A~C~C~C~C"
+                             Connection: Upgrade~C~CSec-WebSocket-Accept: ~A~C~C~
+                             ~@[Sec-WebSocket-Extensions: ~A~C~C~]~C~C"
                         #\Return #\Newline #\Return #\Newline #\Return #\Newline
                         (websocket-driver.util:generate-accept (coerce key 'simple-string))
-                        #\Return #\Newline #\Return #\Newline)))
+                        #\Return #\Newline
+                        extensions #\Return #\Newline
+                        #\Return #\Newline)))
     (write-sequence (map '(vector (unsigned-byte 8)) #'char-code reply) s)
     (force-output s)
     (funcall after s)))
