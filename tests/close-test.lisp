@@ -45,7 +45,10 @@
   (let* ((lock (bt2:make-lock))
          (count 0)
          (want (1+ (random 20)))
-         (conn (apply #'ws:connect url connect-args))
+         (conn (apply #'ws:connect url
+                      ;; /flood never reads the Close frame: no wait for a reply.
+                      :close-timeout 0
+                      connect-args))
          (reader (%reader-thread conn)))
     (ws:on conn :message (lambda (message)
                            (declare (ignore message))
@@ -110,7 +113,7 @@
    leaving the thread alone. Once the handler returns, the thread exits by
    itself and closes the socket."
   (with-echo-server ()
-    (let ((*ws-backend* (make-websocket-driver-backend))
+    (let ((*ws-backend* (make-websocket-driver-backend :close-timeout 0))
           (entered (bt2:make-semaphore))
           (release (bt2:make-semaphore))
           (warning nil)

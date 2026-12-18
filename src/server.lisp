@@ -18,13 +18,73 @@
 
 (defun %ws-server-class ()
   "%WS-SERVER: websocket-driver's SERVER with this backend's part (deflate,
-limits). Made once websocket-driver-server is loaded (it is loaded on demand)."
+limits, its own read loop). Made once websocket-driver-server is loaded (it
+is loaded on demand)."
   (or (find-class '%ws-server nil)
       (progn
         (eval `(defclass %ws-server (%driver-mixin
                                      ,(%sym :websocket-driver.ws.server "SERVER"))
-                 ()))
+                 ((max-frame-size :initarg :max-frame-size :initform nil
+                                  :reader %server-max-frame-size))))
+        (eval '(defmethod websocket-driver.ws.base:start-connection
+                ((server %ws-server) &key)
+                (%start-server-connection server)))
         (find-class '%ws-server))))
+
+;; The reader of %WS-SERVER's slot; the class is made at run time.
+(declaim (ftype function %server-max-frame-size))
+
+(defun %read-server-frame (stream limit)
+  "The next client frame from STREAM, or NIL at end of file or on a
+transport error. A frame declaring more than LIMIT octets is refused before
+anything is allocated for it: NIL and the WS-DRIVER-MESSAGE-TOO-LARGE (#37)."
+  (handler-case (%read-frame-octets stream limit)
+    (ws-driver-message-too-large (e)
+      (values nil e))
+    ;; A reset or a closed stream ends the connection, as websocket-driver's
+    ;; own reader treats it.
+    (error () nil)))
+
+(defun %start-server-connection (server)
+  "websocket-driver's server START-CONNECTION with this backend's reader:
+frames come through %READ-FRAME-OCTETS, bounded by the server's
+max-frame-size (#37), not READ-WEBSOCKET-FRAME, which allocates the length
+the client declares. A frame over it fails the connection with 1009."
+  (unless (eq (wsd:ready-state server) :connecting)
+    (return-from %start-server-connection))
+  (let ((socket (wsd:socket server)))
+    (funcall (fdefinition (list 'setf (%sym :clack.socket "READ-CALLBACK")))
+             (lambda (data &key (start 0) end)
+               (websocket-driver.ws.base:parse server data :start start :end end))
+             socket)
+    (websocket-driver.ws.base:send-handshake-response
+     server
+     :callback (lambda ()
+                 (unless (eq (wsd:ready-state server) :closed)
+                   (websocket-driver.ws.base:open-connection server))))
+    (unless (%call :clack.socket "SOCKET-ASYNC-P" socket)
+      (let ((stream (%call :clack.socket "SOCKET-STREAM" socket))
+            (limit (%server-max-frame-size server)))
+        (unwind-protect
+             (loop while (open-stream-p stream)
+                   do (multiple-value-bind (frame failure)
+                          (%read-server-frame stream limit)
+                        (when failure
+                          (%fail-driver server failure 1009)
+                          (return))
+                        (unless (and frame
+                                     (%parse-frame server frame)
+                                     ;; The close handshake is over (#36).
+                                     (not (eq (wsd:ready-state server) :closed)))
+                          (return))))
+          (unless (eq (wsd:ready-state server) :closed)
+            (ignore-errors (websocket-driver.ws.base:close-connection server)))
+          (setf (wsd:ready-state server) :closed)
+          (wsd:emit :close server :code 1006 :reason "websocket connection closed")
+          ;; The server closes TCP first (RFC 6455 7.1.1): websocket-driver's
+          ;; CLOSE-SOCKET only flushes under Hunchentoot, which left the client
+          ;; :CLOSING (#36).
+          (ignore-errors (close stream)))))))
 
 (defmethod accept ((backend websocket-driver-backend) env &key compression)
   (%ensure-ws-server-deps)
@@ -48,7 +108,10 @@ limits). Made once websocket-driver-server is loaded (it is loaded on demand)."
                               :role :server
                               :deflate-p accept-p
                               :max-message-size max-message-size)))
-    (change-class driver (%ws-server-class) :connection conn)
+    (change-class driver (%ws-server-class)
+                  :connection conn
+                  ;; A frame longer than a whole message is refused as early.
+                  :max-frame-size (min (backend-max-frame-size backend) max-message-size))
     (when accept-p
       (%install-deflate-parser conn)
       (%install-deflate-send conn))
@@ -60,7 +123,7 @@ handshake, starts the driver's read loop and sets the ready state :OPEN."
   (lambda (responder)
     (declare (ignore responder))
     (%call :websocket-driver "START-CONNECTION" (connection-driver connection))
-    (setf (ws-protocol:%connection-ready-state connection) :open)))
+    (setf (ws-protocol:ready-state connection) :open)))
 
 (defun %upgrade-app (backend path on-connect &key compression)
   (lambda (env)

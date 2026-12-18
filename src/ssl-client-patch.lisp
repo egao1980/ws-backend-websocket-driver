@@ -224,6 +224,25 @@ so the thread never touches a stream another thread may have closed."
            (warn 'read-thread-join-timeout :thread thread :timeout timeout)))))
     t))
 
+(defun %close-handshake (client reason code timeout)
+  "A client-initiated close (RFC 6455 7.1.2, #39): send a Close frame with
+CODE, then wait up to TIMEOUT seconds for the peer's Close, which the read
+thread answers by closing CLIENT and exiting. Nothing to do unless CLIENT is
+:OPEN. No wait with TIMEOUT NIL or 0, or on the read thread itself (a
+handler that closes). The caller then drops what is left."
+  (let ((link (%client-link client)))
+    (when (and link (eq (wsd:ready-state client) :open))
+      ;; :CLOSING first, so a quick reply is taken as the answer.
+      (setf (wsd:ready-state client) :closing)
+      (handler-case
+          (websocket-driver.ws.base:send client (or reason "") :type :close
+                                                               :code (or code 1000))
+        ((or error #+sbcl sb-sys:deadline-timeout) ()
+          (return-from %close-handshake)))
+      (when (and timeout (plusp timeout)
+                 (not (eq (bt2:current-thread) (%driver-read-thread client))))
+        (%await-reader-exit link timeout)))))
+
 (defun %abandon-start (link stream)
   "START-CONNECTION failed before the read thread started: release the socket
 (reset: the handshake is broken off)."

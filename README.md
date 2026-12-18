@@ -67,12 +67,16 @@ What a peer may send is bounded. Options of the backend, and of its `connect` pe
 
 | Option | Default | |
 |---|---|---|
-| `:max-frame-size` | 16 MiB | Client: largest frame payload accepted from the server. A header that declares more is refused before anything is allocated; payloads are read in chunks as they arrive. |
-| `:max-message-size` | 16 MiB | Client and server: largest assembled message, and largest permessage-deflate message after inflating (`compression-protocol` `:max-output`, so a deflate bomb never allocates past it). |
+| `:max-frame-size` | 16 MiB | Client and server (0.11.0): largest frame payload accepted from the peer. A header that declares more (or more than `:max-message-size`) is refused before anything is allocated; payloads are read in chunks as they arrive. |
+| `:max-message-size` | 16 MiB | Client and server: largest assembled message, and largest permessage-deflate message after inflating (`compression-protocol` `:max-output`, so a deflate bomb never allocates past it). A client's `:max-message-octets` (ws-protocol 0.8.0) wins. |
 
 Over a limit the connection emits `:error` with `ws-driver-message-too-large` (a `ws-protocol:ws-protocol-error`; `ws-driver-message-too-large-size` / `-limit`, and for inflating `ws-error-cause` is `compression-protocol:compression-limit-exceeded`) and closes with **1009**. A compressed message that does not inflate, or is not UTF-8 for text, is `:error` with a `ws-protocol-error` and close **1007**; it no longer escapes into the read thread.
 
-Server side: the H1 server still reads frames with websocket-driver's reader, which allocates the declared length first ([#37](https://github.com/egao1980/ws-backend-websocket-driver/issues/37)).
+Server side (0.11.0): the H1 server reads frames with this backend's own reader, so a client's declared length past the limit closes with 1009 before anything is allocated ([#37](https://github.com/egao1980/ws-backend-websocket-driver/issues/37)). After the close handshake the server closes TCP first ([#36](https://github.com/egao1980/ws-backend-websocket-driver/issues/36)).
+
+## Close handshake (0.11.0)
+
+`ws:close` on a client sends a Close frame (code 1000 or the one given) and waits for the peer's Close, at most `:close-timeout` seconds (backend option, default 5; a client's `:close-timeout` from ws-protocol 0.8.0 wins; `nil` or `0`: no wait), then drops the connection. Before 0.11.0 the client sent no Close frame and dropped TCP at once. A close from a handler on the read thread sends the frame and does not wait.
 
 ## websocket-driver client
 
