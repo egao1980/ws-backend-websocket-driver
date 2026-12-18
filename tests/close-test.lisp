@@ -45,7 +45,10 @@
   (let* ((lock (bt2:make-lock))
          (count 0)
          (want (1+ (random 20)))
-         (conn (apply #'ws:connect url connect-args))
+         (conn (apply #'ws:connect url
+                      ;; /flood never reads the Close frame: no wait for a reply.
+                      :close-timeout 0
+                      connect-args))
          (reader (%reader-thread conn)))
     (ws:on conn :message (lambda (message)
                            (declare (ignore message))
