@@ -276,6 +276,32 @@ join-timeouts reader-exited-p)."
     (ok (null (backend-read-timeout b)))
     (ok (null (backend-write-timeout b)))))
 
+(deftest io-timeouts-are-portable-on-every-lisp
+  "io-socket turns deadlines into IO-SOCKET:IO-TIMEOUT subclasses; the backend
+   classifies them without SBCL-only conditions."
+  (dolist (class '(io-socket:io-timeout io-socket:io-read-timeout
+                   io-socket:io-write-timeout io-socket:io-connect-timeout))
+    (let* ((condition (make-condition class :seconds 1))
+           (timeout-error (ws-backend-websocket-driver::%ws-error-for condition "read"))
+           (wrapped (handler-case
+                        (progn
+                          (ws-backend-websocket-driver::%with-io-errors ("read")
+                            (error condition))
+                          nil)
+                      (ws-error (e) e))))
+      (ok (typep timeout-error 'ws-driver-timeout-error)
+          (format nil "~S is classified as a WebSocket timeout" class))
+      (ok (eq condition (ws-error-cause timeout-error)))
+      (ok (typep wrapped 'ws-driver-timeout-error)
+          (format nil "~S escaping %%with-io-errors is a timeout" class))
+      (ok (eq condition (ws-error-cause wrapped))
+          (format nil "~S is the cause" class))))
+  (let ((condition (make-condition 'io-socket:io-socket-error)))
+    (ok (typep (ws-backend-websocket-driver::%ws-error-for condition "connect")
+               'ws-driver-connection-error))
+    (ok (eq condition
+            (ws-error-cause (ws-backend-websocket-driver::%ws-error-for condition "connect"))))))
+
 (deftest ws-error-cause-reads-the-io-condition
   ;; The 0.7.0 alias WS-DRIVER-ERROR-CAUSE is gone in 0.8.0.
   (let* ((original (make-condition 'io-socket:io-timeout :seconds 1))

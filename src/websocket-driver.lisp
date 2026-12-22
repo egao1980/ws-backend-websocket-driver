@@ -204,10 +204,9 @@ original condition as WS-DRIVER-ERROR-CAUSE."
                              t)))
                 (setf (ws-protocol:ready-state conn) :open)
                 conn)
-            ;; SB-SYS:DEADLINE-TIMEOUT is no ERROR: a TLS wait whose deadline
-            ;; io-socket did not translate (egao1980/io-protocol#10).
-            (#+sbcl (or error sb-sys:deadline-timeout) #-sbcl error (e)
-              (fail e))))))))
+            ;; WITH-IO-DEADLINE turns a deadline on every Lisp into an
+            ;; IO-SOCKET:IO-TIMEOUT (an ERROR), so ERROR catches it.
+            (error (e) (fail e))))))))
 
 (defmethod send-text ((connection websocket-driver-connection) text &key)
   "On a closing or closed connection, or when the write fails and closes it,

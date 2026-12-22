@@ -129,7 +129,7 @@ descriptor it did not open, so there the deadline-stream is closed on its own."
                  (close s :abort t)
                  ;; A flush that fails or runs past a second resets instead.
                  (handler-case (io-socket:with-io-deadline (1) (close s))
-                   ((or error #+sbcl sb-sys:deadline-timeout) ()
+                   (error ()
                      (close s :abort t))))))
       (if (%wrapped-tls-p stream)
           (close-bounded stream)
@@ -237,7 +237,7 @@ handler that closes). The caller then drops what is left."
       (handler-case
           (websocket-driver.ws.base:send client (or reason "") :type :close
                                                                :code (or code 1000))
-        ((or error #+sbcl sb-sys:deadline-timeout) ()
+        (error ()
           (return-from %close-handshake)))
       (when (and timeout (plusp timeout)
                  (not (eq (bt2:current-thread) (%driver-read-thread client))))
@@ -272,7 +272,7 @@ max-frame-size (WS-DRIVER-MESSAGE-TOO-LARGE) is returned as the second value."
              (%link-read-timeout link)
              (lambda () (%read-frame-octets stream max)))
             (%read-frame-octets stream max))
-      ((or io-socket:io-timeout #+sbcl sb-sys:deadline-timeout) (e)
+      (io-socket:io-timeout (e)
         (values nil (%as-io-timeout e 'io-socket:io-read-timeout
                                     (%link-read-timeout link))))
       (ws-driver-message-too-large (e)
@@ -324,7 +324,7 @@ caller's send (%WRITE-FAILED)."
         (handler-case (progn (write-sequence frame stream) (force-output stream))
           (error (e) (%write-failed client e)))
         (handler-case (%write-frame link stream frame)
-          ((or io-socket:io-timeout #+sbcl sb-sys:deadline-timeout) (e)
+          (io-socket:io-timeout (e)
             (let ((timeout (%as-io-timeout e 'io-socket:io-write-timeout
                                            (%link-write-timeout link))))
               (setf (%link-failed-p link) t)
@@ -342,7 +342,7 @@ caller's send (%WRITE-FAILED)."
   "Hand FRAME to CLIENT's parser. True to go on reading; NIL once a write
 from the parser (a pong) timed out, which is reported as :ERROR."
   (handler-case (progn (websocket-driver.ws.base:parse client frame) t)
-    ((or io-socket:io-timeout #+sbcl sb-sys:deadline-timeout) (e)
+    (io-socket:io-timeout (e)
       (%report-io-timeout client e "write")
       nil)))
 
