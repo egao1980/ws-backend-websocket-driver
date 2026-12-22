@@ -249,6 +249,32 @@
               (ws:send conn "x")))
       (format nil "~A: CONTINUE drops the message" label)))
 
+(defclass %closing-driver ()
+  ((state :initform :open :accessor %closing-driver-state)))
+
+(defmethod websocket-driver:ready-state ((driver %closing-driver))
+  (%closing-driver-state driver))
+
+(defmethod websocket-driver.ws.base:send ((driver %closing-driver) data
+                                          &key start end type code callback)
+  (declare (ignore data start end type code callback))
+  ;; websocket-driver's send :around drops a frame when the peer closes.
+  (setf (%closing-driver-state driver) :closing)
+  nil)
+
+(deftest send-racing-peer-close-signals
+  "#26: a frame dropped by the driver's send :around signals closed."
+  (let* ((driver (make-instance '%closing-driver))
+         (connection (make-instance 'websocket-driver-connection
+                                    :driver driver
+                                    :url "ws://example.test/"
+                                    :ready-state :open)))
+    (let ((e (handler-case (progn (ws:send connection "x") nil)
+               (ws-connection-closed (e) e))))
+      (ok e "send signals when the peer closes before the write")
+      (ok (eq connection (ws-connection-closed-connection e)))
+      (ok (eq 'send-text (ws-connection-closed-operation e))))))
+
 (deftest send-after-local-close-signals
   "#24: ws:send after ws:close was a silent drop."
   (let ((*ws-backend* (make-websocket-driver-backend)))

@@ -1,5 +1,5 @@
 (defsystem "ws-backend-websocket-driver"
-  :version "0.11.1"
+  :version "0.11.2"
   :description "websocket-driver backend for ws-protocol (H1 Upgrade + H2 Extended CONNECT server + deflate)"
   :author "Nikolai Matiushev"
   :license "MIT"
