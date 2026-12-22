@@ -48,10 +48,9 @@ declared, or NIL for an inflated message (inflating stops past LIMIT); the
 CAUSE of the latter is the COMPRESSION-PROTOCOL:COMPRESSION-LIMIT-EXCEEDED."))
 
 (defun %timeout-condition-p (condition)
-  "True for an io-socket timeout, and on SBCL for a bare SB-SYS:DEADLINE-TIMEOUT
-that WITH-IO-DEADLINE did not translate (egao1980/io-protocol#10)."
-  (or (typep condition 'io-socket:io-timeout)
-      #+sbcl (typep condition 'sb-sys:deadline-timeout)))
+  "True for an io-socket timeout. WITH-IO-DEADLINE turns the implementation's
+deadline condition into an IO-SOCKET:IO-TIMEOUT on every Lisp."
+  (typep condition 'io-socket:io-timeout))
 
 (defun %as-io-timeout (condition class seconds)
   "CONDITION as an IO-SOCKET:IO-TIMEOUT: itself when it is one, else a new
@@ -75,9 +74,7 @@ CLASS (an IO-TIMEOUT subclass) of SECONDS."
   "Run BODY; an io-socket timeout or socket error escaping it becomes
 WS-DRIVER-TIMEOUT-ERROR or WS-DRIVER-CONNECTION-ERROR with it as cause."
   `(handler-case (progn ,@body)
-     ((or io-socket:io-timeout io-socket:io-socket-error
-          #+sbcl sb-sys:deadline-timeout)
-         (e)
+     ((or io-socket:io-timeout io-socket:io-socket-error) (e)
        (error (%ws-error-for e ,what)))))
 
 (defun %call-with-optional-deadline (seconds thunk)

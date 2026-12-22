@@ -1,12 +1,12 @@
 (defsystem "ws-backend-websocket-driver"
-  :version "0.11.0"
+  :version "0.11.1"
   :description "websocket-driver backend for ws-protocol (H1 Upgrade + H2 Extended CONNECT server + deflate)"
   :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ((:version "ws-protocol" "0.8.0")
                "websocket-driver-client" "event-emitter" "usocket"
                "fast-http" "fast-websocket" "quri"
-               (:version "io-socket" "0.3.0")
+               (:version "io-socket" "0.12.0")
                ;; wss:// reader and writer threads share one TLS stream
                (:feature :sbcl "io-socket/tls")
                "bordeaux-threads" "trivial-garbage"
