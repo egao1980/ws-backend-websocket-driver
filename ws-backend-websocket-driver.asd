@@ -32,7 +32,8 @@
   :in-order-to ((test-op (test-op "ws-backend-websocket-driver/tests"))))
 
 (defsystem "ws-backend-websocket-driver/tests"
-  :depends-on ("ws-backend-websocket-driver" "rove"
+  :depends-on ("ws-backend-websocket-driver" (:version "rove" "0.15.1")
+               (:version "rove-fixtures" "0.1.2")
                "websocket-driver" "clack" "clack-handler-hunchentoot"
                "hunchentoot" "bordeaux-threads" "babel"
                "usocket" "fast-websocket" "io-socket")
