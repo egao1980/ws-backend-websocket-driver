@@ -202,7 +202,13 @@ original condition as WS-DRIVER-ERROR-CAUSE."
                               (%header-get (%driver-handshake-headers driver)
                                            "sec-websocket-extensions"))
                              t)))
-                (setf (ws-protocol:ready-state conn) :open)
+                (progn
+                  ;; ws-protocol 0.9.0: the subprotocol the server answered with.
+                  (setf (ws-protocol:connection-protocol conn)
+                        (let ((name (%header-get (%driver-handshake-headers driver)
+                                                 "sec-websocket-protocol")))
+                          (and (stringp name) (plusp (length name)) name)))
+                  (setf (ws-protocol:ready-state conn) :open))
                 conn)
             ;; WITH-IO-DEADLINE turns a deadline on every Lisp into an
             ;; IO-SOCKET:IO-TIMEOUT (an ERROR), so ERROR catches it.

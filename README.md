@@ -34,6 +34,11 @@ Local echo demo: `ros -l scripts/demo.lisp`. Recipes: [cl-stack websocket cookbo
 
 `wss://` uses cl+ssl (driver); production TLS = `cl-stack-ssl` overlay.
 
+## Serving (0.12.0)
+
+- **Depend on `ws-backend-websocket-driver/server` to serve.** The HTTP/1.1 server (`ws:make-server`, `ws:upgrade`) loads `websocket-driver-server`, `clack` and `clack-handler-hunchentoot` when it is first used. That system names them, so they are installed and loaded with yours. With the plain system alone, a fresh install signals `Component "websocket-driver-server" not found` at the first accept (#45).
+- **Subprotocols (ws-protocol 0.9.0).** `ws:upgrade`, `ws:accept` and `ws:make-server` take `:protocols`. The server answers with the first of its list that the client offered; `connection-protocol` gives it on both ends. A client that offered subprotocols refuses an answer that names none (`ws-connection-error`, "Sec-WebSocket-Protocol mismatch"), as a browser does. The `:http/2` server names none yet.
+
 ## Timeouts
 
 The client's TCP connection is an [io-socket](https://github.com/egao1980/io-protocol#io-socket-deadline-bounded-socket-streams) `deadline-stream` (a non-blocking socket whose every wait is bounded) on every OS, Windows included. The timeouts are options of the backend, and the backend's `connect` method also takes them per call (the `ws:connect` facade passes none, so the backend's values apply):
