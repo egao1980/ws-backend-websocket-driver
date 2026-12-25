@@ -86,7 +86,11 @@ the client declares. A frame over it fails the connection with 1009."
           ;; :CLOSING (#36).
           (ignore-errors (close stream)))))))
 
-(defmethod accept ((backend websocket-driver-backend) env &key compression)
+(defmethod accept ((backend websocket-driver-backend) env &key compression protocols)
+  "PROTOCOLS (ws-protocol 0.9.0): the subprotocols this server speaks, in its
+order of preference. The first one the client offered is named in the answer
+and is CONNECTION-PROTOCOL of the result; none in common: the answer names
+none."
   (%ensure-ws-server-deps)
   (let* ((want (normalize-ws-compression compression))
          (offer (env-sec-websocket-extensions env))
@@ -95,17 +99,23 @@ the client declares. A frame over it fails the connection with 1009."
          (extra (when accept-p
                   (list (cons "sec-websocket-extensions"
                               (permessage-deflate-response)))))
+         (protocol (ws-protocol:select-ws-protocol
+                    (ws-protocol:env-sec-websocket-protocol env) protocols))
          (make-server (%sym :websocket-driver "MAKE-SERVER"))
          (max-message-size (backend-max-message-size backend))
+         ;; websocket-driver answers with the first name the client offered
+         ;; that is in :ACCEPT-PROTOCOLS: given the one selected, it is that.
          (driver (apply make-server env
                         :max-length max-message-size
-                        (when extra (list :additional-headers extra))))
+                        (append (when protocol (list :accept-protocols (list protocol)))
+                                (when extra (list :additional-headers extra)))))
          (path (or (getf env :path-info) (getf env :request-uri) ""))
          (conn (make-instance 'websocket-driver-connection
                               :driver driver
                               :url path
                               :ready-state :connecting
                               :role :server
+                              :protocol protocol
                               :deflate-p accept-p
                               :max-message-size max-message-size)))
     (change-class driver (%ws-server-class)
@@ -125,20 +135,23 @@ handshake, starts the driver's read loop and sets the ready state :OPEN."
     (%call :websocket-driver "START-CONNECTION" (connection-driver connection))
     (setf (ws-protocol:ready-state connection) :open)))
 
-(defun %upgrade-app (backend path on-connect &key compression)
+(defun %upgrade-app (backend path on-connect &key compression protocols)
   (lambda (env)
     (let ((req (or (getf env :path-info) (getf env :request-uri) "")))
       (if (or (null path)
               (string= req path)
               (and (stringp req) (search path req)))
           (ws:upgrade env :backend backend :compression compression
+                          :protocols protocols
                           :on-connect on-connect)
           '(404 (:content-type "text/plain") ("nope"))))))
 
 (defmethod make-ws-server ((backend websocket-driver-backend)
                            &key (host "127.0.0.1") port (path "/echo")
                              ssl-cert ssl-key on-connect (transport :auto)
-                             compression)
+                             compression protocols)
+  "PROTOCOLS (ws-protocol 0.9.0) as for ACCEPT. The :http/1.1 server selects;
+the :http/2 server (RFC 8441) names none yet."
   (let* ((want (normalize-ws-transport transport))
          (resolved (if (eq want :auto) :http/1.1 want))
          (comp (normalize-ws-compression compression)))
@@ -151,7 +164,8 @@ handshake, starts the driver's read loop and sets the ready state :OPEN."
                                  :port (or port 0)
                                  :path path
                                  :on-connect on-connect
-                                 :compression comp)))
+                                 :compression comp
+                                 :protocols protocols)))
       (setf (ws-server-impl server)
             (list :backend backend :ssl-cert ssl-cert :ssl-key ssl-key
                   :transport resolved :compression comp))
@@ -173,7 +187,8 @@ handshake, starts the driver's read loop and sets the ready state :OPEN."
                                   (ws-server-on-connect server)
                                   :compression
                                   (or (getf impl :compression)
-                                      (ws-server-compression server))))
+                                      (ws-server-compression server))
+                                  :protocols (ws-protocol:ws-server-protocols server)))
                (args (append (list app
                                    :server :hunchentoot
                                    :address (ws-server-host server)

@@ -1,9 +1,9 @@
 (defsystem "ws-backend-websocket-driver"
-  :version "0.11.2"
+  :version "0.12.0"
   :description "websocket-driver backend for ws-protocol (H1 Upgrade + H2 Extended CONNECT server + deflate)"
   :author "Nikolai Matiushev"
   :license "MIT"
-  :depends-on ((:version "ws-protocol" "0.8.0")
+  :depends-on ((:version "ws-protocol" "0.9.0")
                "websocket-driver-client" "event-emitter" "usocket"
                "fast-http" "fast-websocket" "quri"
                (:version "io-socket" "0.12.0")
@@ -31,8 +31,19 @@
                (:file "server"))
   :in-order-to ((test-op (test-op "ws-backend-websocket-driver/tests"))))
 
+;;; The H1 server (ws:make-server, ws:upgrade) loads websocket-driver-server and
+;;; Clack with Hunchentoot when it is first used. A system that serves depends
+;;; on this one, so that they are installed and loaded with it (#45).
+(defsystem "ws-backend-websocket-driver/server"
+  :description "ws-backend-websocket-driver with what its HTTP/1.1 server loads"
+  :author "Nikolai Matiushev"
+  :license "MIT"
+  :depends-on ("ws-backend-websocket-driver" "websocket-driver-server"
+               "clack" "clack-handler-hunchentoot"))
+
 (defsystem "ws-backend-websocket-driver/tests"
-  :depends-on ("ws-backend-websocket-driver" (:version "rove" "0.15.1")
+  :depends-on ("ws-backend-websocket-driver" "ws-backend-websocket-driver/server"
+               (:version "rove" "0.15.1")
                (:version "rove-fixtures" "0.1.2")
                "websocket-driver" "clack" "clack-handler-hunchentoot"
                "hunchentoot" "bordeaux-threads" "babel"
