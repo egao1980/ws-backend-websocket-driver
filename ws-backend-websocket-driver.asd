@@ -1,5 +1,5 @@
 (defsystem "ws-backend-websocket-driver"
-  :version "0.12.0"
+  :version "0.13.0"
   :description "websocket-driver backend for ws-protocol (H1 Upgrade + H2 Extended CONNECT server + deflate)"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -49,6 +49,9 @@
                "event-backend-libuv"
                "http-backend-async/h2"
                "websocket-driver" "clack" "clack-handler-hunchentoot"
+               ;; the server whose streams have a request timeout on every OS (#53)
+               "http-server-protocol"
+               (:version "http-server-backend-hunchentoot" "0.12.0")
                "hunchentoot" "bordeaux-threads" "babel"
                "usocket" "fast-websocket" "io-socket")
   :pathname "tests"
@@ -62,6 +65,7 @@
                (:file "limits-test")
                (:file "wss-test")
                (:file "mount-test")
+               (:file "idle-test")
                (:file "h2-server-test"))
   :perform (test-op (o c)
                     (let* ((before (symbol-call :bt2 :all-threads))

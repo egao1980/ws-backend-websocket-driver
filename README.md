@@ -64,7 +64,19 @@ Seconds may be any non-negative real or `nil`. With nothing passed, only the con
 
 **permessage-deflate sends (0.9.1).** Compressed sends follow the same rules: a send racing `ws:close` (either side) signals `ws-connection-closed`, never a raw socket error; a server send from `on-connect` (still `:connecting`) is queued and written after the handshake, as websocket-driver does for uncompressed frames.
 
-**Limits** (io-socket's): TLS waits are bounded on SBCL only; on ECL and other Lisps without io-socket write support, writes are not bounded. Over `wss://` on SBCL the cl+ssl stream is wrapped with `io-socket:wrap-tls` (system `io-socket/tls`, io-socket ≥ 0.3.0): the read thread and senders share one TLS stream on a non-blocking socket, with or without `:read-timeout` / `:write-timeout` ([io-protocol#12](https://github.com/egao1980/io-protocol/issues/12), fixed). `io-socket/tls` is SBCL only (and not tested on Windows by io-socket); on other Lisps `wss://` uses cl+ssl's own stream as before, and its read and write bounds are per frame (and per 64 KiB) under `with-io-deadline`. The read thread blocks in its read with no polling; `close` wakes it with `io-socket:deadline-stream-shutdown` on every OS, Windows included. The server side (Clack/Hunchentoot, `http2/server`) owns its sockets and is unchanged.
+**Limits** (io-socket's): TLS waits are bounded on SBCL only; on ECL and other Lisps without io-socket write support, writes are not bounded. Over `wss://` on SBCL the cl+ssl stream is wrapped with `io-socket:wrap-tls` (system `io-socket/tls`, io-socket ≥ 0.3.0): the read thread and senders share one TLS stream on a non-blocking socket, with or without `:read-timeout` / `:write-timeout` ([io-protocol#12](https://github.com/egao1980/io-protocol/issues/12), fixed). `io-socket/tls` is SBCL only (and not tested on Windows by io-socket); on other Lisps `wss://` uses cl+ssl's own stream as before, and its read and write bounds are per frame (and per 64 KiB) under `with-io-deadline`. The read thread blocks in its read with no polling; `close` wakes it with `io-socket:deadline-stream-shutdown` on every OS, Windows included. The server side (Clack/Hunchentoot, `http2/server`) owns its sockets; its read timeout is replaced as the next section says.
+
+## Idle connections and vanished clients (0.13.0)
+
+A connection of the HTTP/1.1 server may be silent for as long as the client likes. The request read timeout of the HTTP server (20 s in Hunchentoot) no longer applies once the connection is upgraded ([#53](https://github.com/egao1980/ws-backend-websocket-driver/issues/53)). **0.11.0 to 0.12.0 closed an idle connection (1006) after that timeout** wherever the server has a read timeout that works: update.
+
+A client that vanished without closing is found with a Ping:
+
+| Option | Default | |
+|---|---|---|
+| `:ping-interval` | `30` | Server: seconds without an octet from the client before it is sent a Ping. When as many pass again without one, the connection emits `:error` with a `ws-driver-timeout-error` and closes, so a dead client goes within two intervals. Any octet counts as life, not only the Pong. `nil`: never ask, never give up. |
+
+Browsers and WebSocket libraries answer a Ping on their own; the application sees nothing. On another HTTP server than the stack's (stock Clack), whose streams keep their own read timeout, the interval is checked each time that timeout passes. A frame that stalls half way for that long ends the connection too. The `:http/2` server sends no Ping yet.
 
 ## Frame and message limits (0.10.0)
 
