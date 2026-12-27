@@ -384,6 +384,37 @@ CR LF. End of file first, or more than LIMIT octets, is an error."
                    (= (aref head (- n 3)) 13))
           (return (coerce head '(simple-array (unsigned-byte 8) (*)))))))))
 
+(defconstant +max-answer-octets+ 4096
+  "What is kept of the text of a refused handshake.")
+
+(defconstant +answer-patience+ 2
+  "Seconds for the text of a refused handshake to arrive.")
+
+(defun %refuse-handshake (stream status headers parser body done-p)
+  "Signal WS-DRIVER-HANDSHAKE-ERROR for a server that answered with STATUS and HEADERS. The
+start of its text is read from STREAM: PARSER, which has the head already, collects octets
+in BODY, and DONE-P tells that the answer is complete."
+  (let ((octet (make-array 1 :element-type '(unsigned-byte 8)))
+        ;; Text up to the end of the connection, which fast-http takes for none.
+        (unbounded-p (not (or (gethash "content-length" headers)
+                              (gethash "transfer-encoding" headers)))))
+    ;; The status is known: an answer that breaks off or stalls is kept as far as it came.
+    (ignore-errors
+      (io-socket:with-io-deadline (+answer-patience+)
+        (loop repeat (* 2 +max-answer-octets+)
+              until (or (>= (length body) +max-answer-octets+)
+                        (and (not unbounded-p) (funcall done-p)))
+              do (setf (aref octet 0) (read-byte stream))
+                 (if unbounded-p
+                     (vector-push-extend (aref octet 0) body)
+                     (funcall parser octet))))))
+  (error 'ws-driver-handshake-error
+         :message "the server refused the WebSocket handshake"
+         :status status
+         :answer (when (plusp (length body))
+                   (babel:octets-to-string (coerce body '(simple-array (unsigned-byte 8) (*)))
+                                           :encoding :utf-8 :errorp nil))))
+
 (defmethod websocket-driver.ws.base:start-connection ((client %ws-client)
                                                       &key (verify t) (ca-path nil))
   (unless (eq (wsd:ready-state client) :connecting)
@@ -398,40 +429,49 @@ CR LF. End of file first, or more than LIMIT octets, is an error."
                           t)
                          (t (error "Invalid URI scheme: ~S" (quri:uri-scheme uri)))))
            (http (fast-http:make-http-response))
+           (refused nil)
+           (answered nil)
+           (answer (make-array 256 :element-type '(unsigned-byte 8)
+                                   :adjustable t :fill-pointer 0))
            (http-parser
              (fast-http:make-parser
               http
               :first-line-callback
               (lambda ()
-                (unless (= (fast-http:http-status http) 101)
-                  (fail-handshake "Unexpected response code: ~S"
-                                  (fast-http:http-status http))))
+                (setf refused (/= (fast-http:http-status http) 101)))
               :header-callback
               (lambda (headers)
                 ;; Kept for CONNECT's permessage-deflate check (#34).
                 (setf (%driver-handshake-headers client) headers)
-                (let ((upgrade (gethash "upgrade" headers)))
-                  (cond
-                    ((null upgrade)
-                     (fail-handshake "'Upgrade' header is missing"))
-                    ((not (string-equal upgrade "websocket"))
-                     (fail-handshake "'Upgrade' header value is not 'WebSocket'"))))
-                (let ((connection (gethash "connection" headers)))
-                  (cond
-                    ((null connection)
-                     (fail-handshake "'Connection' header is missing"))
-                    ((not (string-equal connection "upgrade"))
-                     (fail-handshake "'Connection' header value is not 'Upgrade'"))))
-                (unless (string= (websocket-driver.ws.client::accept client)
-                                 (gethash "sec-websocket-accept" headers ""))
-                  (fail-handshake "Sec-WebSocket-Accept mismatch"))
-                (let ((protocol (gethash "sec-websocket-protocol" headers)))
-                  (when (websocket-driver.ws.base:accept-protocols client)
-                    (unless (and protocol
-                                 (find protocol (websocket-driver.ws.base:accept-protocols client)
-                                       :test #'string=))
-                      (fail-handshake "Sec-WebSocket-Protocol mismatch"))
-                    (setf (websocket-driver.ws.base:protocol client) protocol))))))
+                (unless refused
+                  (let ((upgrade (gethash "upgrade" headers)))
+                    (cond
+                      ((null upgrade)
+                       (fail-handshake "'Upgrade' header is missing"))
+                      ((not (string-equal upgrade "websocket"))
+                       (fail-handshake "'Upgrade' header value is not 'WebSocket'"))))
+                  (let ((connection (gethash "connection" headers)))
+                    (cond
+                      ((null connection)
+                       (fail-handshake "'Connection' header is missing"))
+                      ((not (string-equal connection "upgrade"))
+                       (fail-handshake "'Connection' header value is not 'Upgrade'"))))
+                  (unless (string= (websocket-driver.ws.client::accept client)
+                                   (gethash "sec-websocket-accept" headers ""))
+                    (fail-handshake "Sec-WebSocket-Accept mismatch"))
+                  (let ((protocol (gethash "sec-websocket-protocol" headers)))
+                    (when (websocket-driver.ws.base:accept-protocols client)
+                      (unless (and protocol
+                                   (find protocol (websocket-driver.ws.base:accept-protocols client)
+                                         :test #'string=))
+                        (fail-handshake "Sec-WebSocket-Protocol mismatch"))
+                      (setf (websocket-driver.ws.base:protocol client) protocol)))))
+              :body-callback
+              (lambda (data start end)
+                (loop for i from start below end
+                      do (vector-push-extend (aref data i) answer)))
+              :finish-callback
+              (lambda () (setf answered t))))
            (connect-timeout *connect-timeout*)
            (read-timeout *read-timeout*)
            (write-timeout *write-timeout*)
@@ -491,7 +531,11 @@ CR LF. End of file first, or more than LIMIT octets, is an error."
                           raw))
                 (setf (wsd:socket client) stream)
                 (websocket-driver.ws.base:send-handshake-request client)
-                (funcall http-parser (%read-handshake-head stream))))
+                (funcall http-parser (%read-handshake-head stream))
+                (when refused
+                  (%refuse-handshake stream (fast-http:http-status http)
+                                     (%driver-handshake-headers client)
+                                     http-parser answer (lambda () answered)))))
              (websocket-driver.ws.base:open-connection client)
              (let ((stream stream))
                (setf (%driver-read-thread client)

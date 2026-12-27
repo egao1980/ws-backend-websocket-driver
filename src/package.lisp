@@ -27,6 +27,7 @@
            #:ws-driver-message-too-large
            #:ws-driver-message-too-large-size
            #:ws-driver-message-too-large-limit
-           #:backend-ping-interval))
+           #:backend-ping-interval
+           #:ws-driver-handshake-error))
 
 (in-package #:ws-backend-websocket-driver)

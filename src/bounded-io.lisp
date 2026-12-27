@@ -38,6 +38,13 @@ IO-SOCKET:IO-TIMEOUT)."))
 WS-ERROR-CAUSE (ws-protocol 0.5.0) is the underlying condition: io-socket,
 usocket, cl+ssl or the handshake check that failed."))
 
+(define-condition ws-driver-handshake-error (ws-protocol:ws-handshake-error
+                                             ws-driver-connection-error)
+  ()
+  (:documentation "The server answered the opening handshake with another status than
+101. WS-HANDSHAKE-ERROR-STATUS and WS-HANDSHAKE-ERROR-ANSWER (ws-protocol 0.10.0) are its
+status and the start of its text."))
+
 (define-condition ws-driver-message-too-large (ws-protocol-error)
   ((size :initarg :size :initform nil :reader ws-driver-message-too-large-size)
    (limit :initarg :limit :initform nil :reader ws-driver-message-too-large-limit))
@@ -62,13 +69,15 @@ CLASS (an IO-TIMEOUT subclass) of SECONDS."
 (defun %ws-error-for (condition what)
   "The ws-protocol condition for CONDITION during WHAT (a string such as
 \"connect\" or \"send\"), CONDITION as its cause."
-  (if (%timeout-condition-p condition)
-      (make-condition 'ws-driver-timeout-error
-                      :message (format nil "WebSocket ~A timed out: ~A" what condition)
-                      :cause condition)
-      (make-condition 'ws-driver-connection-error
-                      :message (format nil "WebSocket ~A failed: ~A" what condition)
-                      :cause condition)))
+  (cond ((typep condition 'ws-driver-handshake-error) condition)
+        ((%timeout-condition-p condition)
+         (make-condition 'ws-driver-timeout-error
+                         :message (format nil "WebSocket ~A timed out: ~A" what condition)
+                         :cause condition))
+        (t
+         (make-condition 'ws-driver-connection-error
+                         :message (format nil "WebSocket ~A failed: ~A" what condition)
+                         :cause condition))))
 
 (defmacro %with-io-errors ((what) &body body)
   "Run BODY; an io-socket timeout or socket error escaping it becomes

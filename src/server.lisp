@@ -16,6 +16,13 @@
 (defun %call (package name &rest args)
   (apply (%sym package name) args))
 
+(defstruct (%server-link (:constructor %make-server-link ()) (:conc-name %server-link-))
+  "What a server's close needs of its reader (#49). STREAM: while the reader runs, else NIL.
+EXIT is signalled when it ends. DROPPED-P: the peer's time is over."
+  (stream nil)
+  (exit (bt2:make-semaphore :name "ws server reader exit"))
+  (dropped-p nil))
+
 (defun %ws-server-class ()
   "%WS-SERVER: websocket-driver's SERVER with this backend's part (deflate,
 limits, its own read loop). Made once websocket-driver-server is loaded (it
@@ -27,14 +34,15 @@ is loaded on demand)."
                  ((max-frame-size :initarg :max-frame-size :initform nil
                                   :reader %server-max-frame-size)
                   (ping-interval :initarg :ping-interval :initform nil
-                                 :reader %server-ping-interval))))
+                                 :reader %server-ping-interval)
+                  (link :initform (%make-server-link) :reader %server-link))))
         (eval '(defmethod websocket-driver.ws.base:start-connection
                 ((server %ws-server) &key)
                 (%start-server-connection server)))
         (find-class '%ws-server))))
 
 ;; The reader of %WS-SERVER's slot; the class is made at run time.
-(declaim (ftype function %server-max-frame-size %server-ping-interval))
+(declaim (ftype function %server-max-frame-size %server-ping-interval %server-link))
 
 (defun %silence-p (condition)
   "True when CONDITION says only that a read waited too long: io-socket's timeout, or this
@@ -58,7 +66,9 @@ is gone: NIL and the timeout condition."
     (loop
       (handler-case (return (read-byte stream nil nil))
         (error (condition)
-          (unless (%silence-p condition) (return nil))
+          (when (or (not (%silence-p condition))
+                    (%server-link-dropped-p (%server-link server)))
+            (return nil))
           ;; A stream may wake early, or have a timeout of its own.
           (when (and interval (>= (+ (%seconds-since since) 1/20) interval))
             (when asked (return (values nil condition)))
@@ -84,16 +94,47 @@ is refused before anything is allocated for it (#37)."
           ;; connection, as websocket-driver's own reader treats it.
           (error () nil)))))
 
+(defun %deadline-stream (stream)
+  "The io-socket stream under STREAM, the stream of an HTTP server's connection, or NIL."
+  (let ((raw (if (%wrapped-tls-p stream)
+                 (io-socket:tls-stream-raw stream)
+                 stream)))
+    (and (typep raw 'io-socket:deadline-stream) raw)))
+
 (defun %leave-request-timeout (server stream)
   "The read timeout of the HTTP server's STREAM is for requests (#53). SERVER's reader waits
 in steps of its ping interval instead, or for ever. A stream that is not io-socket's keeps
 its own timeout, which %AWAIT-SERVER-FRAME takes for silence."
-  (let ((raw (if (%wrapped-tls-p stream)
-                 (io-socket:tls-stream-raw stream)
-                 stream)))
-    (when (typep raw 'io-socket:deadline-stream)
+  (let ((raw (%deadline-stream stream)))
+    (when raw
       (setf (io-socket:deadline-stream-read-timeout raw)
             (%server-ping-interval server)))))
+
+(defun %drop-server (link)
+  "End the connection of LINK's reader, from any thread. A stream that is not io-socket's
+is not safe to close from here: its reader sees DROPPED-P at its next timeout."
+  (setf (%server-link-dropped-p link) t)
+  (let* ((stream (%server-link-stream link))
+         (raw (and stream (%deadline-stream stream))))
+    (when raw
+      (ignore-errors (io-socket:deadline-stream-shutdown raw)))))
+
+(defun %call-with-server-close-bound (server timeout close)
+  "Call CLOSE, which sends SERVER's Close frame. The peer has TIMEOUT seconds to answer it,
+and to take it: then the connection is dropped (#49). NIL or 0: dropped after the frame."
+  (let ((link (%server-link server)))
+    (cond ((null (%server-link-stream link)) (funcall close))
+          ((member timeout '(nil 0))
+           (funcall close)
+           (%drop-server link))
+          (t
+           ;; Started first: the write itself hangs when the peer reads nothing.
+           (bt2:make-thread (lambda ()
+                              (unless (bt2:wait-on-semaphore (%server-link-exit link)
+                                                             :timeout timeout)
+                                (%drop-server link)))
+                            :name "websocket server close")
+           (funcall close)))))
 
 (defun %start-server-connection (server)
   "websocket-driver's server START-CONNECTION with this backend's reader:
@@ -117,6 +158,7 @@ the client declares. A frame over it fails the connection with 1009."
             (limit (%server-max-frame-size server)))
         (unwind-protect
              (progn
+               (setf (%server-link-stream (%server-link server)) stream)
                (%leave-request-timeout server stream)
                (loop while (open-stream-p stream)
                      do (multiple-value-bind (frame failure)
@@ -138,7 +180,10 @@ the client declares. A frame over it fails the connection with 1009."
           ;; The server closes TCP first (RFC 6455 7.1.1): websocket-driver's
           ;; CLOSE-SOCKET only flushes under Hunchentoot, which left the client
           ;; :CLOSING (#36).
-          (ignore-errors (close stream)))))))
+          (let ((link (%server-link server)))
+            (setf (%server-link-stream link) nil)
+            (ignore-errors (close stream))
+            (bt2:signal-semaphore (%server-link-exit link))))))))
 
 (defmethod accept ((backend websocket-driver-backend) env &key compression protocols)
   "PROTOCOLS (ws-protocol 0.9.0): the subprotocols this server speaks, in its
@@ -171,7 +216,7 @@ none."
                               :role :server
                               :protocol protocol
                               :deflate-p accept-p
-                              :max-message-size max-message-size)))
+                              :max-message-size max-message-size :close-timeout (backend-close-timeout backend))))
     (change-class driver (%ws-server-class)
                   :connection conn
                   :ping-interval (backend-ping-interval backend)

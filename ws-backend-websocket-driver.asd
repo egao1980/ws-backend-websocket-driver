@@ -1,9 +1,11 @@
 (defsystem "ws-backend-websocket-driver"
-  :version "0.13.0"
+  :version "0.14.0"
   :description "websocket-driver backend for ws-protocol (H1 Upgrade + H2 Extended CONNECT server + deflate)"
   :author "Nikolai Matiushev"
   :license "MIT"
-  :depends-on ((:version "ws-protocol" "0.9.0")
+  :depends-on (;; first: it points cl+ssl, which websocket-driver-client loads, at its OpenSSL (#52)
+               (:version "cl-stack-ssl" "3.5.9.30")
+               (:version "ws-protocol" "0.10.0")
                "websocket-driver-client" "event-emitter" "usocket"
                "fast-http" "fast-websocket" "quri"
                (:version "io-socket" "0.12.0")
@@ -17,8 +19,7 @@
   (:cl-repo
    (:ci (:with ("ws-protocol" "cl-stack-ssl" "fast-websocket" "http2"
                 "compression-protocol" "compression-backend-chipz")
-         :load-before-test ("cl+ssl" "cl-stack-ssl" "http2/server/threaded"
-                            "fast-websocket")
+         :load-before-test ("cl-stack-ssl" "http2/server/threaded" "fast-websocket")
          :record-versions (("cl-stack-ssl" . "CL_STACK_SSL_VERSION")))))
   :serial t
   :pathname "src"
@@ -66,6 +67,8 @@
                (:file "wss-test")
                (:file "mount-test")
                (:file "idle-test")
+               (:file "server-close-test")
+               (:file "handshake-answer-test")
                (:file "h2-server-test"))
   :perform (test-op (o c)
                     (let* ((before (symbol-call :bt2 :all-threads))
