@@ -83,7 +83,7 @@ WS-DRIVER-TIMEOUT-ERROR or WS-DRIVER-CONNECTION-ERROR with it as cause."
       (io-socket:with-io-deadline (seconds) (funcall thunk))
       (funcall thunk)))
 
-(defun %read-frame-octets (stream &optional max-frame-size)
+(defun %read-frame-octets (stream &optional max-frame-size first)
   "One WebSocket frame from STREAM as octets (header included, the shape
 websocket-driver's parser takes), or NIL at end of file. Unlike
 READ-WEBSOCKET-FRAME it lets I/O conditions through, so a timeout is seen.
@@ -92,7 +92,8 @@ signalled before anything is allocated for it (#30). The payload is read in
 chunks into a buffer that grows with what arrives, so a peer that declares a
 large frame and trickles it holds no more memory than it sent."
   (let ((head (make-array 2 :element-type '(unsigned-byte 8))))
-    (when (< (read-sequence head stream) 2)
+    (when first (setf (aref head 0) first)) ; read already
+    (when (< (read-sequence head stream :start (if first 1 0)) 2)
       (return-from %read-frame-octets nil))
     (let* ((length (ldb (byte 7 0) (aref head 1)))
            (ext (case length (126 2) (127 8) (t 0)))

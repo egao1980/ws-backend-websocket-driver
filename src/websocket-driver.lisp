@@ -36,33 +36,43 @@ WS-DRIVER-MESSAGE-TOO-LARGE, close 1009.")
                   :type (or null (real 0))
                   :documentation "Seconds a client's WS:CLOSE waits for the peer's
 Close frame after sending its own, then the connection is dropped. NIL or 0:
-no wait. A client's :CLOSE-TIMEOUT (ws-protocol 0.8.0) wins."))
+no wait. A client's :CLOSE-TIMEOUT (ws-protocol 0.8.0) wins.")
+   (ping-interval :initarg :ping-interval :initform 30
+                  :accessor backend-ping-interval
+                  :type (or null (real (0)))
+                  :documentation "Seconds a server's connection may be silent before
+its peer is sent a Ping; when as many pass again without an octet, the peer
+is gone and the connection ends (#53). NIL: a vanished peer is not looked for."))
   (:default-initargs :name "websocket-driver"))
 
 (defun make-websocket-driver-backend (&key (connect-timeout 30) read-timeout write-timeout
                                         (max-frame-size +default-max-message-size+)
                                         (max-message-size +default-max-message-size+)
-                                        (close-timeout 5))
+                                        (close-timeout 5) (ping-interval 30))
   "A websocket-driver backend. CONNECT-TIMEOUT (default 30 s) bounds the TCP
 connect and the opening handshake; READ-TIMEOUT and WRITE-TIMEOUT (default
 NIL, no bound) are idle windows for the open connection. Seconds or NIL.
 MAX-FRAME-SIZE and MAX-MESSAGE-SIZE (octets, default 16 MiB each) bound what
 the peer may send; over them the connection closes with 1009. CLOSE-TIMEOUT
 (default 5 s, NIL or 0 for none) is how long a client's close waits for the
-peer's Close frame."
+peer's Close frame. PING-INTERVAL (default 30 s, NIL for never) is how long a
+server's connection may be silent before its peer is sent a Ping; a peer that
+says nothing for as long again is given up."
   (check-type connect-timeout (or null (real 0)))
   (check-type read-timeout (or null (real 0)))
   (check-type write-timeout (or null (real 0)))
   (check-type max-frame-size (integer 1))
   (check-type max-message-size (integer 1))
   (check-type close-timeout (or null (real 0)))
+  (check-type ping-interval (or null (real (0))))
   (make-instance 'websocket-driver-backend
                  :connect-timeout connect-timeout
                  :read-timeout read-timeout
                  :write-timeout write-timeout
                  :max-frame-size max-frame-size
                  :max-message-size max-message-size
-                 :close-timeout close-timeout))
+                 :close-timeout close-timeout
+                 :ping-interval ping-interval))
 
 (defmethod backend-ws-transports ((backend websocket-driver-backend))
   "RFC 6455 HTTP/1.1 Upgrade only (driver does not speak RFC 8441)."

@@ -26,6 +26,7 @@
            #:backend-max-message-size
            #:ws-driver-message-too-large
            #:ws-driver-message-too-large-size
-           #:ws-driver-message-too-large-limit))
+           #:ws-driver-message-too-large-limit
+           #:backend-ping-interval))
 
 (in-package #:ws-backend-websocket-driver)

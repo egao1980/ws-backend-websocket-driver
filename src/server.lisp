@@ -25,25 +25,75 @@ is loaded on demand)."
         (eval `(defclass %ws-server (%driver-mixin
                                      ,(%sym :websocket-driver.ws.server "SERVER"))
                  ((max-frame-size :initarg :max-frame-size :initform nil
-                                  :reader %server-max-frame-size))))
+                                  :reader %server-max-frame-size)
+                  (ping-interval :initarg :ping-interval :initform nil
+                                 :reader %server-ping-interval))))
         (eval '(defmethod websocket-driver.ws.base:start-connection
                 ((server %ws-server) &key)
                 (%start-server-connection server)))
         (find-class '%ws-server))))
 
 ;; The reader of %WS-SERVER's slot; the class is made at run time.
-(declaim (ftype function %server-max-frame-size))
+(declaim (ftype function %server-max-frame-size %server-ping-interval))
 
-(defun %read-server-frame (stream limit)
+(defun %silence-p (condition)
+  "True when CONDITION says only that a read waited too long: io-socket's timeout, or this
+Lisp's own on the stream of another HTTP server."
+  (or (%timeout-condition-p condition)
+      (typep condition 'usocket:timeout-error)
+      #+sbcl (typep condition 'sb-sys:io-timeout)
+      #+ccl (typep condition 'ccl:communication-deadline-expired)))
+
+(defun %seconds-since (time)
+  (/ (- (get-internal-real-time) time) internal-time-units-per-second))
+
+(defun %await-server-frame (server stream)
+  "The first octet of the next frame from STREAM, or NIL at its end or on a transport error.
+A connection may be silent for as long as its peer is there (#53): after the server's
+ping interval without an octet the peer is sent a Ping, and when as long passes again it
+is gone: NIL and the timeout condition."
+  (let ((interval (%server-ping-interval server))
+        (since (get-internal-real-time))
+        (asked nil))
+    (loop
+      (handler-case (return (read-byte stream nil nil))
+        (error (condition)
+          (unless (%silence-p condition) (return nil))
+          ;; A stream may wake early, or have a timeout of its own.
+          (when (and interval (>= (+ (%seconds-since since) 1/20) interval))
+            (when asked (return (values nil condition)))
+            (handler-case (websocket-driver.ws.base:send
+                           server (make-array 0 :element-type '(unsigned-byte 8)) :type :ping)
+              ;; A peer that cannot be asked is gone as well.
+              (error () (return nil)))
+            (setf asked t
+                  since (get-internal-real-time))))))))
+
+(defun %read-server-frame (server stream limit)
   "The next client frame from STREAM, or NIL at end of file or on a
-transport error. A frame declaring more than LIMIT octets is refused before
-anything is allocated for it: NIL and the WS-DRIVER-MESSAGE-TOO-LARGE (#37)."
-  (handler-case (%read-frame-octets stream limit)
-    (ws-driver-message-too-large (e)
-      (values nil e))
-    ;; A reset or a closed stream ends the connection, as websocket-driver's
-    ;; own reader treats it.
-    (error () nil)))
+transport error. With NIL comes the condition to report, if there is one: a
+peer that answers no Ping, or a frame declaring more than LIMIT octets, which
+is refused before anything is allocated for it (#37)."
+  (multiple-value-bind (first silence) (%await-server-frame server stream)
+    (if (null first)
+        (values nil silence)
+        (handler-case (%read-frame-octets stream limit first)
+          (ws-driver-message-too-large (e)
+            (values nil e))
+          ;; A reset, a closed stream or a frame that stalls ends the
+          ;; connection, as websocket-driver's own reader treats it.
+          (error () nil)))))
+
+(defun %leave-request-timeout (server stream)
+  "The read timeout of the HTTP server's STREAM is for requests (#53). SERVER's reader waits
+in steps of its ping interval instead, or for ever. A stream that is not io-socket's keeps
+its own timeout, which %AWAIT-SERVER-FRAME takes for silence."
+  (let ((raw (if (%wrapped-tls-p stream)
+                 (io-socket:tls-stream-raw stream)
+                 stream)))
+    (when (typep raw 'io-socket:deadline-stream)
+      (setf (io-socket:deadline-stream-read-timeout raw)
+            (%server-ping-interval server)))))
 
 (defun %start-server-connection (server)
   "websocket-driver's server START-CONNECTION with this backend's reader:
@@ -66,17 +116,21 @@ the client declares. A frame over it fails the connection with 1009."
       (let ((stream (%call :clack.socket "SOCKET-STREAM" socket))
             (limit (%server-max-frame-size server)))
         (unwind-protect
-             (loop while (open-stream-p stream)
-                   do (multiple-value-bind (frame failure)
-                          (%read-server-frame stream limit)
-                        (when failure
-                          (%fail-driver server failure 1009)
-                          (return))
-                        (unless (and frame
-                                     (%parse-frame server frame)
-                                     ;; The close handshake is over (#36).
-                                     (not (eq (wsd:ready-state server) :closed)))
-                          (return))))
+             (progn
+               (%leave-request-timeout server stream)
+               (loop while (open-stream-p stream)
+                     do (multiple-value-bind (frame failure)
+                            (%read-server-frame server stream limit)
+                          (when failure
+                            (if (typep failure 'ws-driver-message-too-large)
+                                (%fail-driver server failure 1009)
+                                (%report-io-timeout server failure "wait for the peer's Pong"))
+                            (return))
+                          (unless (and frame
+                                       (%parse-frame server frame)
+                                       ;; The close handshake is over (#36).
+                                       (not (eq (wsd:ready-state server) :closed)))
+                            (return)))))
           (unless (eq (wsd:ready-state server) :closed)
             (ignore-errors (websocket-driver.ws.base:close-connection server)))
           (setf (wsd:ready-state server) :closed)
@@ -120,6 +174,7 @@ none."
                               :max-message-size max-message-size)))
     (change-class driver (%ws-server-class)
                   :connection conn
+                  :ping-interval (backend-ping-interval backend)
                   ;; A frame longer than a whole message is refused as early.
                   :max-frame-size (min (backend-max-frame-size backend) max-message-size))
     (when accept-p
