@@ -45,6 +45,9 @@
   :depends-on ("ws-backend-websocket-driver" "ws-backend-websocket-driver/server"
                (:version "rove" "0.15.1")
                (:version "rove-fixtures" "0.1.2")
+               (:version "http-backend-async" "0.9.0")
+               "event-backend-libuv"
+               "http-backend-async/h2"
                "websocket-driver" "clack" "clack-handler-hunchentoot"
                "hunchentoot" "bordeaux-threads" "babel"
                "usocket" "fast-websocket" "io-socket")
