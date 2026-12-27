@@ -93,7 +93,8 @@ says nothing for as long again is given up."
                      :documentation "Inflated permessage-deflate messages stop past
 this many octets (#31).")
    (close-timeout :initarg :close-timeout :initform nil :reader connection-close-timeout
-                  :documentation "Seconds a client's close waits for the peer's Close.")
+                  :documentation "Seconds a close gives the peer for its Close frame. A
+client's close waits for it; a server's returns, and the connection ends by then.")
    (closed-p :initform nil :accessor %closed-p
              :documentation "True once CLOSE-CONNECTION ran (it is idempotent).")
    (pending-compressed-p :initform nil :accessor %pending-compressed-p)
@@ -275,13 +276,16 @@ backend's :WRITE-TIMEOUT drops the connection and is WS-DRIVER-TIMEOUT-ERROR."
     ;; cooperatively (ssl-client-patch.lisp, #11); a stuck reader is reported
     ;; with the warning READ-THREAD-JOIN-TIMEOUT, which passes through here.
     (unless (%closed-p connection)
-      (when (typep driver '%ws-client)
-        (%close-handshake driver reason code (connection-close-timeout connection)))
-      (ignore-errors
-        (websocket-driver:close-connection
-         driver
-         (or reason "")
-         (or code 1000)))
+      (let ((timeout (connection-close-timeout connection)))
+        (flet ((send-close ()
+                 (ignore-errors
+                   (websocket-driver:close-connection driver (or reason "") (or code 1000)))))
+          (if (eq (connection-role connection) :server)
+              (%call-with-server-close-bound driver timeout #'send-close)
+              (progn
+                (when (typep driver '%ws-client)
+                  (%close-handshake driver reason code timeout))
+                (send-close)))))
       (setf (%closed-p connection) t
             (ws-protocol:ready-state connection) :closed))
     t))

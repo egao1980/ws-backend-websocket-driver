@@ -95,6 +95,12 @@ Server side (0.11.0): the H1 server reads frames with this backend's own reader,
 
 `ws:close` on a client sends a Close frame (code 1000 or the one given) and waits for the peer's Close, at most `:close-timeout` seconds (backend option, default 5; a client's `:close-timeout` from ws-protocol 0.8.0 wins; `nil` or `0`: no wait), then drops the connection. Before 0.11.0 the client sent no Close frame and dropped TCP at once. A close from a handler on the read thread sends the frame and does not wait.
 
+**On the server (0.14.0, [#49](https://github.com/egao1980/ws-backend-websocket-driver/issues/49)).** `ws:close` sends the Close frame and returns; the peer has the same `:close-timeout` to answer it, then the connection is dropped, thread and socket with it (`nil` or `0`: right after the frame). A send that hangs on a peer that stopped reading is freed by the same bound and signals. On another HTTP server than the stack's the end comes at the next read timeout of its stream.
+
+## A refused handshake (0.14.0)
+
+A server that answers the opening handshake with another status than 101 is `ws-driver-handshake-error`: a `ws-protocol:ws-handshake-error`, and still a `ws-driver-connection-error`. `ws-handshake-error-status` is the status, `ws-handshake-error-answer` the start of the text (at most 4 KiB, read for at most 2 s, broken UTF-8 replaced; `nil` for none). The report shows the status only: the text is whatever the server wrote.
+
 ## websocket-driver client
 
 The client is a subclass of websocket-driver's `client` (`change-class` of `make-client`'s result) with its own `start-connection`, `send` and `close-connection`; websocket-driver's methods are not redefined, so other websocket-driver clients in the image are untouched. The handshake headers are kept per connection (no global hook on `fast-http:make-parser`). The one websocket-driver internal still used is listed in `+internals+` (src/ssl-client-patch.lisp) and checked at load ([#35](https://github.com/egao1980/ws-backend-websocket-driver/issues/35)).
