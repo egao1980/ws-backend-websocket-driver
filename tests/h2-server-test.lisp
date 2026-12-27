@@ -1,16 +1,5 @@
 (in-package #:ws-backend-websocket-driver/tests)
 
-(defun %h2-live-deps ()
-  (and (h2-ws-server-available-p)
-       ;; The async H2 client runs on http2/client. Load it by name: the
-       ;; HTTP2/CLIENT package already exists (http2/server/threaded made it),
-       ;; and http-backend-async <= 0.2.32 takes that for the loaded system
-       ;; (egao1980/http-backend-async#93).
-       (ignore-errors (ws-backend-websocket-driver::%ensure-system "http2/client") t)
-       (ignore-errors (ws-backend-websocket-driver::%ensure-system "http-backend-async") t)
-       (ignore-errors (ws-backend-websocket-driver::%ensure-system "event-backend-libuv") t)
-       (ignore-errors (ws-backend-websocket-driver::%ensure-system "cl-stack-ssl") t)))
-
 (deftest h2-ws-server-settings
   (if (not (h2-ws-server-available-p))
       (skip "http2/server/threaded or fast-websocket not loadable")
@@ -43,19 +32,15 @@
         (ok (signals (start-ws-server server)
                      'ws-protocol:ws-handshake-error)))))
 
-(defun %run-h2-ws-echo (server port async libuv)
-  (setf (symbol-value (find-symbol "*EVENT-BACKEND-MAKER*" async))
-        (lambda ()
-          (funcall (find-symbol "MAKE-LIBUV-BACKEND" libuv))))
-  #+sbcl (sb-ext:disable-debugger)
-  (let ((got nil)
-        (make-ab (find-symbol "MAKE-ASYNC-BACKEND" async)))
+(defun %run-h2-ws-echo (server port)
+  (setf http-backend-async:*event-backend-maker* #'event-backend-libuv:make-libuv-backend)
+  (let ((got nil))
     (unwind-protect
          (progn
            (start-ws-server server)
            (sleep 0.4)
            (ok (ws-server-running-p server))
-           (let ((*ws-backend* (funcall make-ab))
+           (let ((*ws-backend* (http-backend-async:make-async-backend))
                  (url (format nil "wss://127.0.0.1:~A/echo" port)))
              (ws:with-connection (conn url :verify nil :transport :http/2)
                (ws:on conn :message (lambda (msg) (setf got msg)))
@@ -65,30 +50,25 @@
       (ignore-errors (stop-ws-server server))
       ;; http-backend-async >= 0.3.0 runs the connection on its process-wide
       ;; shared I/O group; its thread outlives the connection. Stop it here.
-      (funcall (find-symbol "SHUTDOWN-IO-GROUPS" async)))))
+      (http-backend-async:shutdown-io-groups))))
 
 (deftest h2-ws-echo-live
   "Local wss:// echo via RFC 8441 Extended CONNECT (async client)."
-  (cond
-    ((not (%h2-live-deps))
-     (skip "http2 server / http-backend-async / libuv not loadable"))
-    (t
-     (let* ((backend (make-websocket-driver-backend))
-            (port (+ 20000 (random 2000)))
-            (cert (test-cert-path "server.crt"))
-            (key (test-cert-path "server.key"))
-            (async (find-package :http-backend-async))
-            (libuv (find-package :event-backend-libuv))
-            (server (make-ws-server backend
-                                    :host "127.0.0.1" :port port
-                                    :path "/echo"
-                                    :ssl-cert cert :ssl-key key
-                                    :transport :http/2
-                                    :on-connect
-                                    (lambda (conn)
-                                      (on-event conn :message
-                                                (lambda (msg)
-                                                  (send-text conn msg)))))))
-       (if (and async libuv (probe-file cert) (probe-file key))
-           (%run-h2-ws-echo server port async libuv)
-           (skip "async client or certs missing"))))))
+  ;; The client is a declared dependency with its HTTP/2 part: loading it from
+  ;; here, inside the test-op, leaves it on HTTP/1.1 (#50).
+  (if (not (h2-ws-server-available-p))
+      (skip "http2/server/threaded or fast-websocket not loadable")
+      (let ((port (+ 20000 (random 2000))))
+        (%run-h2-ws-echo
+         (make-ws-server (make-websocket-driver-backend)
+                         :host "127.0.0.1" :port port
+                         :path "/echo"
+                         :ssl-cert (test-cert-path "server.crt")
+                         :ssl-key (test-cert-path "server.key")
+                         :transport :http/2
+                         :on-connect
+                         (lambda (conn)
+                           (on-event conn :message
+                                     (lambda (msg)
+                                       (send-text conn msg)))))
+         port))))
